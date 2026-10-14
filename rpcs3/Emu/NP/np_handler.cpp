@@ -457,10 +457,21 @@ namespace np
 
 		if (get_net_status() == CELL_NET_CTL_STATE_IPObtained)
 		{
-
-			if (!discover_ether_address() || !discover_ip_address())
+			// Pier: the console reports a wired link whenever the host has a route, whatever the host
+			// interface really is (Wi-Fi, phone, VPN). A host with no route stays offline.
+			// A host without a readable ethernet address (Wi-Fi only, sandboxed) gets one derived from the PSID.
+			if (!discover_ether_address())
 			{
-				nph_log.error("Failed to discover ethernet or ip address!");
+				nph_log.warning("No host ethernet address found, deriving one from the PSID");
+				const u128 psid = g_cfg.sys.console_psid;
+				std::memcpy(ether_address.data(), &psid, 6);
+				ether_address[0] &= 0xFE;
+				ether_address[0] |= 0x02;
+			}
+
+			if (!discover_ip_address())
+			{
+				nph_log.error("No host route found, the console stays offline");
 				is_connected  = false;
 				is_psn_active = false;
 				return;
