@@ -3737,11 +3737,17 @@ error_code sys_fs_mapped_free(ppu_thread&, u32 fd, vm::ptr<void> ptr)
 	return CELL_OK;
 }
 
-error_code sys_fs_truncate2(ppu_thread&, u32 fd, u64 size)
+error_code sys_fs_truncate2(ppu_thread& ppu, u32 path_or_fd, u64 size)
 {
-	sys_fs.todo("sys_fs_truncate2(fd=%d, size=0x%x)", fd, size);
+	sys_fs.warning("sys_fs_truncate2(path_or_fd=0x%x, size=0x%llx)", path_or_fd, size);
 
-	return CELL_OK;
+	// Firmware 4.93 passes a path when sizing the VSH media database journal.
+	if (idm::get_unlocked<lv2_fs_object, lv2_file>(path_or_fd))
+	{
+		return sys_fs_ftruncate(ppu, path_or_fd, size);
+	}
+
+	return sys_fs_truncate(ppu, vm::cast(path_or_fd), size);
 }
 
 error_code sys_fs_get_mount_info_size(ppu_thread&, vm::ptr<u64> len)
