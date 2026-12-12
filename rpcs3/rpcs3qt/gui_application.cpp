@@ -102,7 +102,8 @@ int gui_application::exec()
 		func();
 	};
 
-	if (!rpcs3::is_release_build() && !rpcs3::is_local_build())
+	const bool is_psn_reborn_build = rpcs3::get_full_branch() == "kkerneldev/rpcs3/psn-reborn";
+	if (!rpcs3::is_release_build() && !rpcs3::is_local_build() && !is_psn_reborn_build)
 	{
 		steps->push_back([this]()
 		{
