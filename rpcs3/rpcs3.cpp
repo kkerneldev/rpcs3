@@ -610,6 +610,7 @@ int run_rpcs3(int argc, char** argv)
 
 	const std::string lock_name = fs::get_cache_dir() + "RPCS3.buf";
 	const std::string log_name = fs::get_log_dir() + "RPCS3.log";
+	fs::create_path(fs::get_log_dir());
 
 	static fs::file instance_lock;
 
