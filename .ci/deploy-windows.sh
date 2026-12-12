@@ -12,6 +12,7 @@ rm -f ./bin/rpcs3.exp ./bin/rpcs3.lib ./bin/rpcs3.pdb ./bin/vc_redist.x64.exe
 # Prepare compatibility and SDL database for packaging
 mkdir ./bin/config
 mkdir ./bin/config/input_configs
+cp LICENSE ./bin/LICENSE
 curl -fsSL 'https://raw.githubusercontent.com/gabomdq/SDL_GameControllerDB/master/gamecontrollerdb.txt' 1> ./bin/config/input_configs/gamecontrollerdb.txt
 curl -fsSL 'https://rpcs3.net/compatibility?api=v1&export' | iconv -t UTF-8 1> ./bin/GuiConfigs/compat_database.dat
 curl -fsSL 'https://api.rpcs3.net/config/?api=v1' | iconv -t UTF-8 1> ./bin/GuiConfigs/config_database.dat
@@ -28,11 +29,13 @@ else
   echo "Downloading translations from: $ZIP_URL"
   curl -fsSL --retry 3 --retry-delay 60 -o translations.zip "$ZIP_URL" || {
     echo "Failed to download translations.zip. Continuing without translations."
-    exit 0
+    ZIP_URL=
   }
-  unzip -o translations.zip -d "./bin/qt6/translations" >/dev/null 2>&1 || \
-    echo "Failed to extract translations.zip. Continuing without translations."
-  rm -f translations.zip
+  if [ -n "$ZIP_URL" ]; then
+    unzip -o translations.zip -d "./bin/qt6/translations" >/dev/null 2>&1 || \
+      echo "Failed to extract translations.zip. Continuing without translations."
+    rm -f translations.zip
+  fi
 fi
 
 # Download SSL certificate (not needed with CURLSSLOPT_NATIVE_CA)

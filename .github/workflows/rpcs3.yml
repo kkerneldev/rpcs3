@@ -6,7 +6,8 @@ defaults:
 on:
   push:
     branches:
-      - master # Only trigger push event on 'master' branch
+      - master
+      - psn-reborn
   pull_request:
   workflow_dispatch:
     inputs:
@@ -282,8 +283,10 @@ jobs:
   Windows_Build:
     # Only run push event on master branch of main repo, but run all PRs
     needs: Clean_Code_Caches
-    if: github.event_name != 'push' || (github.repository == 'RPCS3/rpcs3' && github.ref_name == 'master')
+    if: github.event_name != 'push' || (github.repository == 'RPCS3/rpcs3' && github.ref_name == 'master') || (github.repository == 'kkerneldev/rpcs3' && github.ref_name == 'psn-reborn')
     name: RPCS3 Windows
+    permissions:
+      contents: write
     runs-on: windows-2025-vs2026
     env:
       COMPILER: msvc
@@ -376,6 +379,17 @@ jobs:
           path: ${{ env.BUILD_ARTIFACTSTAGINGDIRECTORY }}
           compression-level: 0
           if-no-files-found: error
+
+      - name: Publish PSN Reborn runtime
+        if: github.event_name == 'push' && github.repository == 'kkerneldev/rpcs3' && github.ref_name == 'psn-reborn'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          archives=(artifacts/*_win64_msvc.7z)
+          test "${#archives[@]}" -eq 1
+          gh release create "build-$GITHUB_SHA" "${archives[0]}" --target "$GITHUB_SHA" \
+            --title "PSN Reborn RPCS3 ${GITHUB_SHA:0:8}" --notes "Windows x64 runtime from fork commit $GITHUB_SHA. Native XMB sign-in is unverified."
 
       - name: Deploy master build to GitHub Releases
         if: |

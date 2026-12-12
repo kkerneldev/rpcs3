@@ -100,11 +100,11 @@
 #include "raw_mouse_settings_dialog.h"
 #endif
 
-#if defined(__linux__) || defined(__APPLE__) || (defined(_WIN32) && defined(ARCH_X64))
-#define RPCS3_UPDATE_SUPPORTED
-#endif
+// Runtime updates are managed by the PSN Reborn launcher so the upstream
+// updater cannot replace this fork with an unrelated RPCS3 build.
 
 LOG_CHANNEL(gui_log, "GUI");
+
 
 // Holds the menu text of a recent boot action without the ampersand escaping applied to text()
 constexpr const char* recent_action_name = "shown_name";
@@ -3570,7 +3570,7 @@ void main_window::CreateConnects()
 #ifdef RPCS3_UPDATE_SUPPORTED
 		m_updater.check_for_updates(false, false, false, this);
 #else
-		QMessageBox::warning(this, tr("Auto-updater"), tr("The auto-updater isn't available for your OS currently."));
+		QMessageBox::information(this, tr("Runtime updates"), tr("Check for RPCS3 updates in the PSN Reborn launcher."));
 #endif
 	});
 
