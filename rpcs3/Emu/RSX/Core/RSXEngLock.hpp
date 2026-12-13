@@ -8,6 +8,7 @@ namespace rsx
 	class eng_lock
 	{
 		rsx::thread* pthr;
+		bool locked = false;
 
 	public:
 		eng_lock(rsx::thread* target)
@@ -19,6 +20,9 @@ namespace rsx
 			lock();
 		}
 
+		eng_lock(const eng_lock&) = delete;
+		eng_lock& operator=(const eng_lock&) = delete;
+
 		~eng_lock()
 		{
 			unlock();
@@ -26,12 +30,20 @@ namespace rsx
 
 		void lock()
 		{
-			if (pthr) pthr->pause();
+			if (pthr && !locked)
+			{
+				pthr->pause();
+				locked = true;
+			}
 		}
 
 		void unlock()
 		{
-			if (pthr) pthr->unpause();
+			if (locked)
+			{
+				pthr->unpause();
+				locked = false;
+			}
 		}
 	};
 }
