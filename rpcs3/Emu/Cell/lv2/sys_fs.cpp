@@ -17,6 +17,7 @@
 
 #include <span>
 #include <shared_mutex>
+#include <curl/curl.h>
 
 LOG_CHANNEL(sys_fs);
 
@@ -1447,17 +1448,109 @@ lv2_file::open_result_t lv2_file::open(std::string_view vpath, s32 flags, s32 /*
 	return {.error = error, .ppath = std::move(path), .real_path = std::move(local_path), .file = std::move(file), .type = type};
 }
 
+// VSH 4.93's PAF file loader recognizes http:/ and dlna:/, but treats
+// the HTTPS stock avatar URL from the Friends profile as a file name.
+static std::string get_xmb_avatar_path(const std::string& url)
+{
+	constexpr auto prefix = "https://static-resource.np.community.playstation.net/avatar_m/WWS_A/A"sv;
+	constexpr auto suffix = "_m.png"sv;
+	constexpr usz max_image_size = 128 * 1024;
+	if (url.size() != prefix.size() + 4 + suffix.size() || !url.starts_with(prefix) || !url.ends_with(suffix))
+	{
+		return {};
+	}
+
+	const auto digits = std::string_view(url).substr(prefix.size(), 4);
+	if (digits.find_first_not_of("0123456789") != umax)
+	{
+		return {};
+	}
+
+	const std::string guest_dir = "/dev_hdd0/tmp/psn-reborn-avatars/";
+	const std::string file_name = "A" + std::string(digits) + "_m.png";
+	const std::string host_dir = vfs::get(guest_dir);
+	if (host_dir.empty())
+	{
+		return {};
+	}
+
+	const std::string host_path = host_dir + file_name;
+	const std::string guest_path = guest_dir + file_name;
+	static std::mutex mutex;
+	std::lock_guard lock(mutex);
+	if (fs::is_file(host_path))
+	{
+		return guest_path;
+	}
+
+	const std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
+	if (!curl)
+	{
+		return {};
+	}
+
+	std::vector<u8> image;
+	const auto receive = +[](char* bytes, size_t size, size_t count, void* context) -> size_t
+	{
+		auto& image = *static_cast<std::vector<u8>*>(context);
+		const usz length = size * count;
+		if (length > max_image_size - image.size())
+		{
+			return 0;
+		}
+		image.insert(image.end(), bytes, bytes + length);
+		return length;
+	};
+
+	if (curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str()) != CURLE_OK ||
+		curl_easy_setopt(curl.get(), CURLOPT_SSL_OPTIONS, CURLSSLOPT_NATIVE_CA) != CURLE_OK ||
+		curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT_MS, 2000L) != CURLE_OK ||
+		curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT_MS, 4000L) != CURLE_OK ||
+		curl_easy_setopt(curl.get(), CURLOPT_NOSIGNAL, 1L) != CURLE_OK ||
+		curl_easy_setopt(curl.get(), CURLOPT_FAILONERROR, 1L) != CURLE_OK ||
+		curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, receive) != CURLE_OK ||
+		curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &image) != CURLE_OK ||
+		curl_easy_perform(curl.get()) != CURLE_OK)
+	{
+		return {};
+	}
+
+	constexpr std::array<u8, 8> png_signature{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+	if (image.size() < 33 || !std::equal(png_signature.begin(), png_signature.end(), image.begin()) || !fs::create_path(host_dir))
+	{
+		return {};
+	}
+
+	fs::pending_file pending(host_path);
+	if (!pending.file || pending.file.write(image.data(), image.size()) != image.size() || !pending.commit())
+	{
+		return {};
+	}
+
+	sys_fs.notice("Cached XMB stock avatar %s", file_name);
+	return guest_path;
+}
+
 error_code sys_fs_open(ppu_thread& ppu, vm::cptr<char> path, s32 flags, vm::ptr<u32> fd, s32 mode, vm::cptr<void> arg, u64 size)
 {
 	lv2_obj::sleep(ppu);
 
 	sys_fs.warning("sys_fs_open(path=%s, flags=%#o, fd=*0x%x, mode=%#o, arg=*0x%x, size=0x%llx)", path, flags, fd, mode, arg, size);
 
-	const auto [path_error, vpath] = translate_to_str(path);
+	auto [path_error, vpath] = translate_to_str(path);
 
 	if (path_error)
 	{
-		return {path_error, vpath};
+		if (path_error != CELL_ENOENT || flags != CELL_FS_O_RDONLY || size != 0 || !Emu.IsVsh())
+		{
+			return {path_error, vpath};
+		}
+		auto avatar_path = get_xmb_avatar_path(vpath);
+		if (avatar_path.empty())
+		{
+			return {path_error, vpath};
+		}
+		vpath = std::move(avatar_path);
 	}
 
 	auto [error, ppath, real, file, type] = lv2_file::open(vpath, flags, mode, arg.get_ptr(), size);
