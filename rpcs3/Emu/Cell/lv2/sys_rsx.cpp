@@ -655,6 +655,9 @@ error_code sys_rsx_context_free(ppu_thread& ppu, u32 context_id)
 
 	g_fxo->get<rsx::vblank_thread>() = thread_state::finished;
 
+	// Keep the next RSX task in its startup loop until a new channel is ready.
+	render->rsx_thread_running = false;
+	render->serialized = false;
 	render->state += cpu_flag::ret;
 	while (render->state & cpu_flag::ret)
 	{
@@ -668,9 +671,6 @@ error_code sys_rsx_context_free(ppu_thread& ppu, u32 context_id)
 	{
 		render->ctrl = nullptr;
 	}
-
-	render->rsx_thread_running = false;
-	render->serialized = false;
 
 	fifo_lock.unlock();
 	render->free_context(context_id);
