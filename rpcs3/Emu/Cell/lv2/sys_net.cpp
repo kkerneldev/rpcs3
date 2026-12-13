@@ -795,51 +795,57 @@ error_code sys_net_bnet_recvfrom(ppu_thread& ppu, s32 s, vm::ptr<void> buf, u32 
 
 	s32 result = 0;
 	sys_net_sockaddr sn_addr{};
+	u32 received = 0;
+	const auto receive = [&](lv2_socket& sock)
+	{
+#ifdef _WIN32
+		const bool wait_all = sock.get_type() == SYS_NET_SOCK_STREAM &&
+			(flags & (SYS_NET_MSG_WAITALL | SYS_NET_MSG_PEEK)) == SYS_NET_MSG_WAITALL;
+#else
+		constexpr bool wait_all = false;
+#endif
+		while (received < len)
+		{
+			const auto packet = sock.recvfrom(flags, len - received, false);
+			if (!packet)
+				return false;
+
+			const auto& [res, vec, res_addr] = *packet;
+			if (res <= 0)
+			{
+				result = received ? static_cast<s32>(received) : res;
+				return true;
+			}
+
+			sn_addr = res_addr;
+			std::memcpy(static_cast<u8*>(buf.get_ptr()) + received, vec.data(), res);
+			sys_net_dump_data("recvfrom", vec.data(), res, &res_addr);
+			received += res;
+			result = static_cast<s32>(received);
+			if (!wait_all)
+				break;
+		}
+		return true;
+	};
 
 	const auto sock = idm::check<lv2_socket>(s, [&, notify = lv2_obj::notify_all_t()](lv2_socket& sock)
 		{
 			auto lock = sock.lock();
 
-			const auto success = sock.recvfrom(flags, len, false);
-
-			if (success)
-			{
-				const auto& [res, vec, res_addr] = *success;
-				if (res > 0)
-				{
-					sn_addr = res_addr;
-					std::memcpy(buf.get_ptr(), vec.data(), res);
-					sys_net_dump_data("recvfrom", vec.data(), res, &res_addr);
-				}
-
-				result = res;
+			if (receive(sock))
 				return true;
-			}
 
 			sock.poll_queue(idm::get_unlocked<named_thread<ppu_thread>>(ppu.id), lv2_socket::poll_t::read, [&](bs_t<lv2_socket::poll_t> events) -> bool
 				{
-					if (events & lv2_socket::poll_t::read)
+					if (events & lv2_socket::poll_t::read && receive(sock))
 					{
-						const auto success = sock.recvfrom(flags, len, false);
-
-						if (success)
-						{
-							const auto& [res, vec, res_addr] = *success;
-							if (res > 0)
-							{
-								sn_addr = res_addr;
-								std::memcpy(buf.get_ptr(), vec.data(), res);
-								sys_net_dump_data("recvfrom", vec.data(), res, &res_addr);
-							}
-							result = res;
-							lv2_obj::awake(&ppu);
-							return true;
-						}
+						lv2_obj::awake(&ppu);
+						return true;
 					}
 
 					if (sock.so_rcvtimeo && get_guest_system_time() - ppu.start_time > sock.so_rcvtimeo)
 					{
-						result = -SYS_NET_EWOULDBLOCK;
+						result = received ? static_cast<s32>(received) : -SYS_NET_EWOULDBLOCK;
 						lv2_obj::awake(&ppu);
 						return true;
 					}
@@ -878,7 +884,7 @@ error_code sys_net_bnet_recvfrom(ppu_thread& ppu, s32 s, vm::ptr<void> buf, u32 
 
 		if (ppu.gpr[3] == static_cast<u64>(-SYS_NET_EINTR))
 		{
-			return -SYS_NET_EINTR;
+			return received ? not_an_error(received) : error_code{-SYS_NET_EINTR};
 		}
 	}
 
