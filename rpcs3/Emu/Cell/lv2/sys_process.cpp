@@ -343,10 +343,83 @@ error_code sys_process_wait_for_child(u32 pid, vm::ptr<u32> status, u64 unk)
 	return CELL_OK;
 }
 
-error_code sys_process_wait_for_child2(u64 unk1, u64 unk2, u64 unk3, u64 unk4, u64 unk5, u64 unk6)
+// Single-process XMB handoff: VSH supplies the executable in spawn, then
+// waits on the returned PID before RPCS3 replaces VSH with the game.
+struct xmb_game_launch
 {
-	sys_process.todo("sys_process_wait_for_child2(unk1=0x%llx, unk2=0x%llx, unk3=0x%llx, unk4=0x%llx, unk5=0x%llx, unk6=0x%llx)",
-		unk1, unk2, unk3, unk4, unk5, unk6);
+	static constexpr u32 child_pid = 2;
+	Emulator::stop_counter_t emulation_id{};
+	std::string path;
+	std::vector<std::string> argv;
+	std::vector<std::string> envp;
+	bool scheduled = false;
+};
+
+static std::mutex xmb_game_launch_mutex;
+static xmb_game_launch pending_xmb_game;
+
+extern void signal_system_cache_can_stay();
+
+error_code sys_process_wait_for_child2(ppu_thread& ppu, vm::ptr<u32> pid, vm::ptr<u32> status, vm::ptr<void> data, u64 size, vm::ptr<u32> written, u64 flags)
+{
+	sys_process.trace("sys_process_wait_for_child2(pid=*0x%x, status=*0x%x, data=*0x%x, size=0x%llx, written=*0x%x, flags=0x%llx)",
+		pid, status, data, size, written, flags);
+
+	if (!Emu.IsVsh() || !g_ps3_process_info.has_root_perm())
+		return CELL_OK;
+
+	{
+		std::lock_guard lock(xmb_game_launch_mutex);
+		auto& launch = pending_xmb_game;
+		if (launch.path.empty() || launch.emulation_id != Emu.GetEmulationIdentifier())
+			return CELL_OK;
+
+		be_t<u32> child_pid;
+		if (!pid || !pid.try_read(child_pid))
+			return CELL_EFAULT;
+
+		if (child_pid != xmb_game_launch::child_pid)
+			return CELL_ENOCHILD;
+		if (flags != 0)
+			return CELL_ENOTSUP;
+		if (launch.scheduled || Emu.IsBootingRestricted())
+			return CELL_EBUSY;
+
+		if ((status && !status.try_write(0)) || (written && !written.try_write(0)))
+			return CELL_EFAULT;
+
+		ppu.state += cpu_flag::wait;
+		launch.scheduled = true;
+		Emu.CallFromMainThread([path = launch.path, argv = std::move(launch.argv), envp = std::move(launch.envp)]() mutable
+		{
+			if (Emu.IsBootingRestricted() || Emu.IsStopped())
+			{
+				std::lock_guard lock(xmb_game_launch_mutex);
+				pending_xmb_game = {};
+				return;
+			}
+
+			sys_process.notice("Launching game selected in XMB: %s", argv.front());
+			Emu.after_kill_callback = [path = std::move(path), argv = std::move(argv), envp = std::move(envp)]() mutable
+			{
+				// BootGame resolves argv[0] and sets the matching guest game directory together.
+				argv.front().clear();
+				Emu.argv = std::move(argv);
+				Emu.envp = std::move(envp);
+				Emu.SetForceBoot(true);
+				if (const auto result = Emu.BootGame(path, "", true, cfg_mode::custom); result != game_boot_result::no_errors)
+				{
+					Emu.SetContinuousMode(false);
+					sys_process.error("Failed to launch game from XMB: %s (%s)", path, result);
+				}
+			};
+
+			signal_system_cache_can_stay();
+			Emu.SetContinuousMode(true);
+			Emu.Kill(false);
+		}, launch.emulation_id);
+	}
+
 	return CELL_OK;
 }
 
@@ -362,8 +435,6 @@ error_code sys_process_detach_child(u64 unk)
 	sys_process.todo("sys_process_detach_child(unk=0x%llx)", unk);
 	return CELL_OK;
 }
-
-extern void signal_system_cache_can_stay();
 
 void _sys_process_exit(ppu_thread& ppu, s32 status, u32 arg2, u32 arg3)
 {
@@ -550,8 +621,73 @@ void sys_process_exit3(ppu_thread& ppu, s32 status)
 
 error_code sys_process_spawns_a_self2(vm::ptr<u32> pid, u32 primary_prio, u64 flags, vm::ptr<void> stack, u32 stack_size, u32 mem_id, vm::ptr<void> param_sfo, vm::ptr<void> dbg_data)
 {
-	sys_process.todo("sys_process_spawns_a_self2(pid=*0x%x, primary_prio=0x%x, flags=0x%llx, stack=*0x%x, stack_size=0x%x, mem_id=0x%x, param_sfo=*0x%x, dbg_data=*0x%x"
+	sys_process.trace("sys_process_spawns_a_self2(pid=*0x%x, primary_prio=0x%x, flags=0x%llx, stack=*0x%x, stack_size=0x%x, mem_id=0x%x, param_sfo=*0x%x, dbg_data=*0x%x)"
 		, pid, primary_prio, flags, stack, stack_size, mem_id, param_sfo, dbg_data);
 
+	if (!Emu.IsVsh() || !g_ps3_process_info.has_root_perm())
+		return CELL_OK;
+
+	if (stack_size > 0x10000)
+		return CELL_E2BIG;
+	if (!stack || stack_size < 2 * sizeof(u64))
+		return CELL_EFAULT;
+
+	// Pointers in both null-terminated lists are guest addresses into this buffer.
+	std::vector<char> buffer(stack_size);
+	if (!vm::try_access(stack.addr(), buffer.data(), stack_size, false))
+		return CELL_EFAULT;
+
+	usz offset = 0;
+	// The boot loader copies the lists onto the new PPU stack. Keep the
+	// expanded arguments well below even a 32 KiB primary stack.
+	usz remaining = 0x4000;
+	const auto read_strings = [&](std::vector<std::string>& strings)
+	{
+		while (offset + sizeof(u64) <= buffer.size())
+		{
+			be_t<u64> address;
+			std::memcpy(&address, buffer.data() + offset, sizeof(address));
+			offset += sizeof(address);
+			if (!address)
+				return true;
+
+			const u64 index = +address - stack.addr();
+			if (index >= buffer.size())
+				return false;
+			const char* start = buffer.data() + index;
+			const auto* end = static_cast<const char*>(std::memchr(start, 0, buffer.size() - index));
+			if (!end)
+				return false;
+			const usz storage = sizeof(u64) + utils::align<usz>(end - start + 1, 0x10);
+			if (storage > remaining)
+				return false;
+			remaining -= storage;
+			strings.emplace_back(start, end);
+		}
+		return false;
+	};
+
+	std::vector<std::string> argv;
+	std::vector<std::string> envp;
+	if (!read_strings(argv) || argv.empty() || !read_strings(envp))
+		return CELL_EFAULT;
+
+	std::string guest_path;
+	std::string path = vfs::get(argv.front(), nullptr, &guest_path);
+	if (!guest_path.starts_with("/dev_hdd0/game/") && !guest_path.starts_with("/dev_bdvd/"))
+		return CELL_OK;
+	if (!fs::is_file(path))
+		return CELL_ENOENT;
+
+	std::lock_guard lock(xmb_game_launch_mutex);
+	auto& launch = pending_xmb_game;
+	const auto emulation_id = Emu.GetEmulationIdentifier();
+	if (!launch.path.empty() && launch.emulation_id == emulation_id)
+		return CELL_EBUSY;
+	if (!pid || !pid.try_write(xmb_game_launch::child_pid))
+		return CELL_EFAULT;
+
+	argv.front() = std::move(guest_path);
+	launch = {emulation_id, std::move(path), std::move(argv), std::move(envp)};
 	return CELL_OK;
 }

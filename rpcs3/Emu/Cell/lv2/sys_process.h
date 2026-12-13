@@ -120,7 +120,7 @@ error_code sys_process_get_status(u64 unk);
 error_code sys_process_is_spu_lock_line_reservation_address(ppu_thread& ppu, u32 addr, u64 flags);
 error_code sys_process_kill(u32 pid);
 error_code sys_process_wait_for_child(u32 pid, vm::ptr<u32> status, u64 unk);
-error_code sys_process_wait_for_child2(u64 unk1, u64 unk2, u64 unk3, u64 unk4, u64 unk5, u64 unk6);
+error_code sys_process_wait_for_child2(ppu_thread& ppu, vm::ptr<u32> pid, vm::ptr<u32> status, vm::ptr<void> data, u64 size, vm::ptr<u32> written, u64 flags);
 error_code sys_process_detach_child(u64 unk);
 void _sys_process_exit(ppu_thread& ppu, s32 status, u32 arg2, u32 arg3);
 void _sys_process_exit2(ppu_thread& ppu, s32 status, vm::ptr<sys_exit2_param> arg, u32 arg_size, u32 arg4);
