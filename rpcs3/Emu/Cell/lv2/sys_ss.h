@@ -20,6 +20,7 @@ struct CellSsOpenPSID
 };
 
 error_code sys_ss_random_number_generator(u64 pkg_id, vm::ptr<void> buf, u64 size);
+error_code sys_ss_protected_file_db(u64 op, u32 handle, vm::cptr<char> path, u64 length, u64 arg7, u64 arg8, u64 arg9, u64 arg10);
 error_code sys_ss_access_control_engine(u64 pkg_id, u64 a2, u64 a3);
 error_code sys_ss_get_console_id(vm::ptr<u8> buf);
 error_code sys_ss_get_open_psid(vm::ptr<CellSsOpenPSID> psid);
