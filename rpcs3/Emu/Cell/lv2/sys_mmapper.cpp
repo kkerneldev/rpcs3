@@ -220,8 +220,9 @@ template <bool exclusive_syscall_only = false>
 error_code create_lv2_shm(bool pshared, u64 ipc_key, u64 size, u32 align, u64 flags, lv2_memory_container* ct)
 {
 	const u32 _pshared = pshared ? SYS_SYNC_PROCESS_SHARED : SYS_SYNC_NOT_PROCESS_SHARED;
-	const s32 create_mode = exclusive_syscall_only || (flags & 0xc000) == 0xc000 ? SYS_SYNC_NEWLY_CREATED
-		: (flags & 0x8000) ? SYS_SYNC_NOT_CARE : SYS_SYNC_NOT_CREATE;
+	constexpr u32 create_flags = SYS_MMAPPER_SHM_CAN_CREATE | SYS_MMAPPER_SHM_MUST_CREATE;
+	const s32 create_mode = exclusive_syscall_only || (flags & create_flags) == create_flags ? SYS_SYNC_NEWLY_CREATED
+		: (flags & SYS_MMAPPER_SHM_CAN_CREATE) ? SYS_SYNC_NOT_CARE : SYS_SYNC_NOT_CREATE;
 
 	u64 authid = 0;
 
@@ -234,28 +235,7 @@ error_code create_lv2_shm(bool pshared, u64 ipc_key, u64 size, u32 align, u64 fl
 		authid = idm::get_unlocked<lv2_obj, lv2_process>(id_manager::g_process)->self_info.prog_id_hdr.program_authority_id; 
 	}
 
-	u32 creation_policy = exclusive_syscall_only ? SYS_SYNC_NEWLY_CREATED : SYS_SYNC_NOT_CARE;
-
-	if (pshared && !exclusive_syscall_only)
-	{
-		if (flags & SYS_MMAPPER_SHM_CAN_CREATE)
-		{
-			if (flags & SYS_MMAPPER_SHM_MUST_CREATE)
-			{
-				creation_policy = SYS_SYNC_NEWLY_CREATED;
-			}
-			else
-			{
-				creation_policy = SYS_SYNC_NOT_CARE;
-			}
-		}
-		else
-		{
-			creation_policy = SYS_SYNC_NOT_PROCESS_SHARED;
-		}
-	}
-
-	if (auto error = lv2_obj::create<lv2_memory>(_pshared, ipc_key, creation_policy, [&]()
+	if (auto error = lv2_obj::create<lv2_memory>(_pshared, ipc_key, create_mode, [&]()
 	{
 		return make_shared<lv2_memory>(
 			static_cast<u32>(size),
