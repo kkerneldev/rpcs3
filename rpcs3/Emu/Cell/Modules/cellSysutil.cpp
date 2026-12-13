@@ -103,6 +103,9 @@ error_code sysutilModuleStop(ppu_thread& ppu)
 
 bool sysutilModuleInit(lv2_prx& prx)
 {
+	const auto process = idm::get_unlocked<lv2_obj, lv2_process>(id_manager::g_process);
+	const auto& funcs = ensure(process)->local_typemap->get<ppu_function_manager>();
+
 	if (!prx.hle_data)
 	{
 		prx.hle_data = vm::alloc(sizeof(sysutil_module), vm::main);
@@ -116,7 +119,6 @@ bool sysutilModuleInit(lv2_prx& prx)
 	}
 
 	const vm::ptr<sysutil_module> data = vm::cast(prx.hle_data);
-	const auto& funcs = g_fxo->get<ppu_function_manager>();
 	data->start[0] = funcs.func_addr(FIND_FUNC(sysutilModuleStart), true);
 	data->start[1] = data.addr();
 	data->stop[0] = funcs.func_addr(FIND_FUNC(sysutilModuleStop), true);
