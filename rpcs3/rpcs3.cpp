@@ -609,7 +609,8 @@ int run_rpcs3(int argc, char** argv)
 	}
 
 	const std::string lock_name = fs::get_cache_dir() + "RPCS3.buf";
-	const std::string log_name = fs::get_log_dir() + "RPCS3.log";
+	const auto& log_dir = fs::get_log_dir();
+	const std::string log_name = log_dir + "RPCS3.log";
 
 	static fs::file instance_lock;
 
@@ -663,6 +664,12 @@ int run_rpcs3(int argc, char** argv)
 
 	std::unique_ptr<logs::listener> log_file;
 	{
+		if (!fs::is_dir(log_dir) && !fs::create_path(log_dir))
+		{
+			const auto error = fmt::format("%s", fs::g_tls_error);
+			std::fprintf(stderr, "Failed to create log directory '%s' (%s)\n", log_dir.c_str(), error.c_str());
+		}
+
 		// Check free space
 		fs::device_stat stats{};
 		if (!fs::statfs(fs::get_cache_dir(), stats) || stats.avail_free < 128 * 1024 * 1024)
