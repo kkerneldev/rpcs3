@@ -400,23 +400,8 @@ error_code sys_process_wait_for_child2(ppu_thread& ppu, vm::ptr<u32> pid, vm::pt
 			}
 
 			sys_process.notice("Launching game selected in XMB: %s", argv.front());
-			Emu.after_kill_callback = [path = std::move(path), argv = std::move(argv), envp = std::move(envp)]() mutable
-			{
-				// BootGame resolves argv[0] and sets the matching guest game directory together.
-				argv.front().clear();
-				Emu.argv = std::move(argv);
-				Emu.envp = std::move(envp);
-				Emu.SetForceBoot(true);
-				if (const auto result = Emu.BootGame(path, "", true, cfg_mode::custom); result != game_boot_result::no_errors)
-				{
-					Emu.SetContinuousMode(false);
-					sys_process.error("Failed to launch game from XMB: %s (%s)", path, result);
-				}
-			};
-
 			signal_system_cache_can_stay();
-			Emu.SetContinuousMode(true);
-			Emu.Kill(false);
+			Emu.BootGameFromXmb(std::move(path), std::move(argv), std::move(envp));
 		}, launch.emulation_id);
 	}
 
@@ -446,6 +431,7 @@ void _sys_process_exit(ppu_thread& ppu, s32 status, u32 arg2, u32 arg3)
 	{
 		sys_process.success("Process finished");
 		signal_system_cache_can_stay();
+		Emu.PrepareReturnToXmb();
 		Emu.Kill(!Emu.ContinuousModeEnabled(false));
 	});
 

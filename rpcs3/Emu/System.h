@@ -98,6 +98,8 @@ class Emulator final
 
 	cfg_mode m_config_mode = cfg_mode::custom;
 	std::string m_config_path;
+	std::string m_xmb_game_network_config;
+	std::function<void()> m_return_to_xmb;
 	std::optional<std::string> m_db_config; // std::nullopt means it has not been retrieved yet
 	std::string m_path;
 	std::string m_path_old;
@@ -376,6 +378,8 @@ public:
 	}
 
 	game_boot_result BootGame(const std::string& path, const std::string& title_id = "", bool direct = false, cfg_mode config_mode = cfg_mode::custom, const std::string& config_path = "", const std::optional<std::string>& db_config = std::nullopt);
+	void BootGameFromXmb(std::string path, std::vector<std::string> game_argv, std::vector<std::string> game_envp);
+	bool PrepareReturnToXmb();
 	bool BootRsxCapture(const std::string& path);
 
 	// Boots a minimal shell (no PS3 executable) that hosts the RSX-overlay-based Big Picture Mode game grid.

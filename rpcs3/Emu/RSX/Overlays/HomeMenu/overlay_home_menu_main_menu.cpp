@@ -141,7 +141,8 @@ namespace rsx
 				rsx_log.notice("User selected exit game in home menu");
 				Emu.CallFromMainThread([]
 				{
-					Emu.GracefulShutdown(true, true);
+					const bool return_to_xmb = Emu.PrepareReturnToXmb();
+					Emu.GracefulShutdown(!return_to_xmb, true, false, return_to_xmb);
 				});
 				return page_navigation::stay;
 			});

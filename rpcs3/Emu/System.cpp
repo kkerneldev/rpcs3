@@ -1155,6 +1155,62 @@ game_boot_result Emulator::BootGame(const std::string& path, const std::string& 
 	return restore_on_no_boot(result);
 }
 
+void Emulator::BootGameFromXmb(std::string path, std::vector<std::string> game_argv, std::vector<std::string> game_envp)
+{
+	if (!IsVsh() || IsBootingRestricted() || IsStopped() || after_kill_callback)
+		return;
+
+	auto return_to_xmb = [this, xmb_path = m_path, config_mode = m_config_mode, config_path = m_config_path, db_config = m_db_config]()
+	{
+		sys_log.notice("Returning to XMB after game exit");
+		SetForceBoot(true);
+		if (const auto result = BootGame(xmb_path, "", true, config_mode, config_path, db_config); result != game_boot_result::no_errors)
+		{
+			SetContinuousMode(false);
+			sys_log.error("Failed to return to XMB: %s", result);
+		}
+	};
+
+	after_kill_callback = [this, path = std::move(path), game_argv = std::move(game_argv), game_envp = std::move(game_envp),
+		network_config = g_cfg.net.to_string(), return_to_xmb = std::move(return_to_xmb)]() mutable
+	{
+		// BootGame resolves argv[0] and sets the matching guest game directory together.
+		game_argv.front().clear();
+		argv = std::move(game_argv);
+		envp = std::move(game_envp);
+		m_xmb_game_network_config = std::move(network_config);
+		SetForceBoot(true);
+		const auto result = BootGame(path, "", true, cfg_mode::custom);
+		m_xmb_game_network_config.clear();
+
+		if (result == game_boot_result::no_errors && !IsStopped())
+		{
+			m_return_to_xmb = std::move(return_to_xmb);
+			return;
+		}
+
+		SetContinuousMode(false);
+		sys_log.error("Failed to launch game from XMB: %s (%s)", path, result);
+	};
+
+	SetContinuousMode(true);
+	Kill(false);
+}
+
+bool Emulator::PrepareReturnToXmb()
+{
+	if (!m_return_to_xmb || IsStopped() || IsBootingRestricted() || m_emu_state_close_pending)
+		return false;
+
+	if (!after_kill_callback)
+	{
+		after_kill_callback = m_return_to_xmb;
+		SetContinuousMode(true);
+	}
+
+	return ContinuousModeEnabled(false);
+}
+
 void Emulator::SetForceBoot(bool force_boot)
 {
 	m_force_boot = force_boot;
@@ -1857,6 +1913,15 @@ game_boot_result Emulator::Load(const std::string& title_id, bool is_disc_patch,
 				{
 					sys_log.error("Failed to apply database config");
 				}
+			}
+
+			// Preserve the XMB network settings without replacing the game's other settings.
+			if (!m_xmb_game_network_config.empty())
+			{
+				if (g_cfg.net.from_string(m_xmb_game_network_config))
+					sys_log.notice("Applied XMB network settings to game");
+				else
+					sys_log.error("Failed to apply XMB network settings");
 			}
 
 			// Disable incompatible settings
@@ -3279,6 +3344,8 @@ void Emulator::GracefulShutdown(bool allow_autoexit, bool async_op, bool savesta
 	// Make sure we close the game window
 	if (!continuous_mode)
 	{
+		if (allow_autoexit)
+			m_return_to_xmb = nullptr;
 		Emu.SetContinuousMode(false);
 	}
 
@@ -3625,6 +3692,7 @@ void Emulator::Kill(bool allow_autoexit, bool savestate, savestate_stage* save_s
 		hdd1.clear();
 		init_mem_containers = nullptr;
 		m_db_config = std::nullopt;
+		m_return_to_xmb = nullptr;
 		m_config_path.clear();
 		m_config_mode = cfg_mode::custom;
 		read_used_savestate_versions();
