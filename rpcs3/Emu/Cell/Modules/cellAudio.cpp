@@ -1202,7 +1202,7 @@ audio_port* cell_audio_thread::open_port()
 error_code cell_audio_thread::allocate_port(ppu_thread& ppu, audio_port& port)
 {
 	const u32 size = std::max<u32>(0x10000, utils::align(port.size, 0x10000));
-	auto* ct = ppu.sdk_version > 0x21ffff ? &g_fxo->get<lv2_memory_container>() : nullptr;
+	auto* ct = ppu.sdk_version > 0x21ffff ? lv2_memory_container::search(SYS_MEMORY_CONTAINER_ID_INVALID) : nullptr;
 
 	for (u64 key = SYS_MMAPPER_MIO_SHM_KEY + 2;; key++)
 	{
