@@ -209,9 +209,10 @@ static error_code prx_load_module(const std::string& vpath, u64 flags, vm::ptr<s
 
 	if (is_firmware_sprx)
 	{
-		if (Emu.IsVsh() || Emu.GetDir().starts_with("/dev_flash/"))
+		const auto process = idm::get_unlocked<lv2_obj, lv2_process>(id_manager::g_process);
+		if (Emu.IsVsh() || (process && process->ELF_file_path.starts_with("/dev_flash/")))
 		{
-			// No HLE at all with in VSH
+			// Firmware processes use LLE; a game launched by VSH uses its own module policy.
 			ignore = false;
 		}
 		else if (g_cfg.core.libraries_control.get_set().count(name + ":lle"))
