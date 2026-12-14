@@ -868,8 +868,9 @@ VKGSRender::~VKGSRender()
 	m_frame_context_storage.clear();
 
 	// Textures
-	m_rtts.destroy();
+	// Locked cache sections still reference their render targets.
 	m_texture_cache.destroy();
+	m_rtts.destroy();
 
 	m_overlay_recording_img.reset();
 	m_stencil_mirror_sampler.reset();

@@ -1844,13 +1844,13 @@ namespace rsx
 		texture_cache() : m_storage(this), m_predictor(this) {}
 		~texture_cache() = default;
 
-		void clear()
+		void clear(bool discard_protection = false)
 		{
 			// Release objects used for frame data
 			on_frame_end();
 
 			// Nuke the permanent storage pool
-			m_storage.clear();
+			m_storage.clear(discard_protection);
 			m_predictor.clear();
 		}
 

@@ -306,12 +306,17 @@ namespace rsx
 			return res;
 		}
 
-		inline void clear()
+		inline void clear(bool discard_protection)
 		{
 			for (auto &section : *this)
 			{
 				if (section.is_locked())
-					section.unprotect();
+				{
+					if (discard_protection)
+						section.discard(false);
+					else
+						section.unprotect();
+				}
 
 				section.destroy();
 			}
@@ -538,11 +543,11 @@ namespace rsx
 		 * Blocks
 		 */
 
-		void clear()
+		void clear(bool discard_protection)
 		{
 			for (auto &block : *this)
 			{
-				block.clear();
+				block.clear(discard_protection);
 			}
 
 			m_in_use.clear();

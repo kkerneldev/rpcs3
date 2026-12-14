@@ -398,13 +398,13 @@ namespace vk
 		}
 	}
 
-	void texture_cache::clear()
+	void texture_cache::clear(bool discard_protection)
 	{
 		{
 			std::lock_guard lock(m_cached_pool_lock);
 			m_cache_is_exiting = true;
 		}
-		baseclass::clear();
+		baseclass::clear(discard_protection);
 
 		m_cached_images.clear();
 		m_cached_memory_size = 0;
@@ -1501,7 +1501,9 @@ namespace vk
 
 	void texture_cache::destroy()
 	{
-		clear();
+		// Renderer destruction follows emulated thread shutdown. Guest VM teardown
+		// releases the mappings; the destructor thread has no owning guest VM.
+		clear(true);
 	}
 
 	bool texture_cache::is_depth_texture(u32 rsx_address, u32 rsx_size)

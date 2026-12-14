@@ -463,7 +463,7 @@ namespace vk
 		// Blocks some operations when exiting
 		atomic_t<bool> m_cache_is_exiting = false;
 
-		void clear();
+		void clear(bool discard_protection = false);
 
 		VkComponentMapping apply_component_mapping_flags(u32 gcm_format, rsx::component_order flags, const rsx::texture_channel_remap_t& remap_vector) const;
 
