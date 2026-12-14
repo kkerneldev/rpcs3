@@ -542,6 +542,7 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 	// Scan memory for required data. This is done early to optimize waiting for the driver image acquire below.
 	vk::viewable_image* image_to_flip = nullptr;
 	vk::viewable_image* image_to_flip2 = nullptr;
+	bool anamorphic_game_frame = false;
 
 	if (lv2_context && info.buffer < lv2_context->display_buffers_count && buffer_width && buffer_height)
 	{
@@ -555,6 +556,17 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 			.eye = 0
 		};
 		image_to_flip = get_present_source(&present_info, avconfig);
+
+		// PS3 reduced-width 1080 modes store a full 16:9 frame with non-square pixels.
+		if (!isHLE && !avconfig.stereo_enabled && buffer_height == 1080 &&
+			(buffer_width == 1280 || buffer_width == 1440 || buffer_width == 1600) &&
+			Emu.IsVshControlled() && !Emu.IsVsh())
+		{
+			const auto [scaled_width, scaled_height] = rsx::apply_resolution_scale<true>(
+				resolution_scaling_config, buffer_width, buffer_height);
+			anamorphic_game_frame = (present_info.width == buffer_width && present_info.height == buffer_height) ||
+				(present_info.width == scaled_width && present_info.height == scaled_height);
+		}
 
 		if (avconfig.stereo_enabled) [[unlikely]]
 		{
@@ -638,7 +650,8 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 	areai aspect_ratio;
 	if (!g_cfg.video.stretch_to_display_area)
 	{
-		const auto converted = avconfig.aspect_convert_region({ buffer_width, buffer_height }, m_swapchain_dims);
+		const size2u picture_size = anamorphic_game_frame ? avconfig.video_frame_size() : size2u{ buffer_width, buffer_height };
+		const auto converted = avconfig.aspect_convert_region(picture_size, m_swapchain_dims);
 		aspect_ratio = static_cast<areai>(converted);
 	}
 	else
