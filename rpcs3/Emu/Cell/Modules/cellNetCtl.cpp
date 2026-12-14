@@ -291,6 +291,7 @@ error_code cellNetCtlGetInfo(s32 code, vm::ptr<CellNetCtlInfo> info)
 struct netstart_hack
 {
 	static constexpr std::string_view thread_name = "NetStart Hack";
+	atomic_t<bool> requires_psn = false;
 
 	void operator()(int) const
 	{
@@ -328,7 +329,9 @@ error_code cellNetCtlNetStartDialogLoadAsync(vm::cptr<CellNetCtlNetStartDialogPa
 	}
 
 	// This is a hack for Diva F 2nd that registers the sysutil callback after calling this function.
-	g_fxo->get<named_thread<netstart_hack>>()(0);
+	auto& dialog = g_fxo->get<named_thread<netstart_hack>>();
+	dialog.requires_psn = param->type == CELL_NET_CTL_NETSTART_TYPE_NP;
+	dialog(0);
 
 	return CELL_OK;
 }
@@ -368,7 +371,10 @@ error_code cellNetCtlNetStartDialogUnloadAsync(vm::ptr<CellNetCtlNetStartDialogR
 		return CELL_NET_CTL_ERROR_INVALID_SIZE;
 	}
 
-	result->result = nph.get_net_status() == CELL_NET_CTL_STATE_IPObtained ? 0 : CELL_NET_CTL_ERROR_DIALOG_CANCELED;
+	const bool requires_psn = g_fxo->get<named_thread<netstart_hack>>().requires_psn;
+	const bool ready = nph.get_net_status() == CELL_NET_CTL_STATE_IPObtained &&
+		(!requires_psn || nph.get_psn_status() == SCE_NP_MANAGER_STATUS_ONLINE);
+	result->result = ready ? 0 : CELL_NET_CTL_ERROR_DIALOG_CANCELED;
 
 	sysutil_send_system_cmd(CELL_SYSUTIL_NET_CTL_NETSTART_UNLOADED, 0);
 	return CELL_OK;
