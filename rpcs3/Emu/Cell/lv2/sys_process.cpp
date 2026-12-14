@@ -1142,7 +1142,12 @@ void lv2_exitspawn(ppu_thread& ppu, bool exit_current, shared_ptr<lv2_memory_con
 
 		SelfAdditionalInfo self_info{};
 
-		const auto elf_file = decrypt_self(self_file, klic ? reinterpret_cast<const u8*>(&klic) : nullptr, &self_info);
+		auto elf_file = decrypt_self(self_file, klic ? reinterpret_cast<const u8*>(&klic) : nullptr, &self_info);
+		if (!elf_file && klic)
+		{
+			// The last loaded key may belong to another title. Retry with the standard SELF key selection.
+			elf_file = decrypt_self(self_file, nullptr, &self_info);
+		}
 
 		if (!elf_file)
 		{
