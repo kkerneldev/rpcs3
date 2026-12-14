@@ -946,7 +946,13 @@ std::optional<std::tuple<s32, std::vector<u8>, sys_net_sockaddr>> lv2_socket_nat
 
 	if (flags & SYS_NET_MSG_WAITALL)
 	{
-		native_flags |= MSG_WAITALL;
+#ifdef _WIN32
+		// Winsock rejects MSG_WAITALL on nonblocking sockets. Stream reads aggregate in the syscall.
+		if (type != SYS_NET_SOCK_STREAM)
+#endif
+		{
+			native_flags |= MSG_WAITALL;
+		}
 	}
 
 	auto native_result = ::recvfrom(native_socket, reinterpret_cast<char*>(res_buf.data()), len, native_flags, reinterpret_cast<struct sockaddr*>(&native_addr), &native_addrlen);

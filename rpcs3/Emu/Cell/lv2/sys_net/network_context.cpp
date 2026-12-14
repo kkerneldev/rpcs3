@@ -1,6 +1,7 @@
 #include "Emu/NP/ip_address.h"
 #include "stdafx.h"
 #include "Emu/Cell/lv2/sys_sync.h"
+#include "Emu/Cell/lv2/sys_process.h"
 #include "Emu/Cell/Modules/sceNp.h" // for SCE_NP_PORT
 
 #include "network_context.h"
@@ -176,7 +177,12 @@ void p2p_thread::bind_sce_np_port()
 
 void network_thread::operator()()
 {
-	std::vector<shared_ptr<lv2_socket>> socklist;
+	struct polled_socket
+	{
+		shared_ptr<lv2_socket> socket;
+		u32 process_id;
+	};
+	std::vector<polled_socket> socklist;
 	socklist.reserve(lv2_socket::id_count);
 
 	{
@@ -211,37 +217,55 @@ void network_thread::operator()()
 
 		for (usz i = 0; i < socklist.size(); i++)
 		{
+			const auto& [socket, process_id] = socklist[i];
+			const auto process = idm::get<lv2_obj, lv2_process>(idm::id_index{process_id, nullptr}, [](lv2_process&) {});
+			if (!process)
+			{
+				continue;
+			}
+
+			// Socket callbacks can copy data directly to the owning guest's buffers.
+			const auto& memory = process->memory_4GB_model;
+			id_manager::g_process = process_id;
+			vm::g_base_addr = memory->base_addr;
+			vm::g_sudo_addr = memory->sudo_addr;
+			vm::g_exec_addr = memory->exec_addr;
+			vm::g_stat_addr = memory->stat_addr;
+			vm::g_vm_image = memory;
 #ifdef _WIN32
-			socklist[i]->handle_events(fds[i], was_connecting[i] && !connecting[i]);
+			socket->handle_events(fds[i], was_connecting[i] && !connecting[i]);
 #else
-			socklist[i]->handle_events(fds[i]);
+			socket->handle_events(fds[i]);
 #endif
+			lv2_process::release_globals();
+			id_manager::g_process = 0;
 		}
 
 		wake_threads();
 		socklist.clear();
 
 		// Obtain all native active sockets
-		idm::select<lv2_socket>([&](u32 id, lv2_socket& s)
+		idm::select<lv2_socket>([&](u32 id, u32 process_id, lv2_socket& s)
 			{
 				if (s.get_type() == SYS_NET_SOCK_DGRAM || s.get_type() == SYS_NET_SOCK_STREAM)
 				{
-					socklist.emplace_back(idm::get_unlocked<lv2_socket>(id));
+					socklist.push_back({idm::get_unlocked<lv2_socket>(idm::id_index{id, process_id}), process_id});
 				}
 			});
 
 		for (usz i = 0; i < socklist.size(); i++)
 		{
-			auto events = socklist[i]->get_events();
+			const auto& socket = socklist[i].socket;
+			auto events = socket->get_events();
 
-			fds[i].fd = events ? socklist[i]->get_socket() : -1;
+			fds[i].fd = events ? socket->get_socket() : -1;
 			fds[i].events =
 				(events & lv2_socket::poll_t::read ? POLLIN : 0) |
 				(events & lv2_socket::poll_t::write ? POLLOUT : 0) |
 				0;
 			fds[i].revents = 0;
 #ifdef _WIN32
-			const auto cur_connecting = socklist[i]->is_connecting();
+			const auto cur_connecting = socket->is_connecting();
 			was_connecting[i] = cur_connecting;
 			connecting[i] = cur_connecting;
 #endif

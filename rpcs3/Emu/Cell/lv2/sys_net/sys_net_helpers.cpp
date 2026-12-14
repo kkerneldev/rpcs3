@@ -210,7 +210,7 @@ u32 network_clear_queue(ppu_thread& ppu)
 {
 	u32 cleared = 0;
 
-	idm::select<lv2_socket>([&](u32, lv2_socket& sock)
+	idm::select<lv2_socket>([&](u32, u32, lv2_socket& sock)
 		{
 			cleared += sock.clear_queue(&ppu);
 		});
