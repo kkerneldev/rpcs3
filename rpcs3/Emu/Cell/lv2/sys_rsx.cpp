@@ -660,7 +660,7 @@ error_code sys_rsx_context_iounmap(cpu_thread& cpu, u32 context_id, u64 io, u64 
 
 	const auto rsx_context = idm::get_unlocked<lv2_rsx_context>(context_id);
 
-	if (!rsx_context || render->lv2_context->main_mem_size < io + size)
+	if (!rsx_context || rsx_context->main_mem_size < io + size)
 	{
 		return { CELL_EINVAL, "context_id is 0x%x", context_id };
 	}
