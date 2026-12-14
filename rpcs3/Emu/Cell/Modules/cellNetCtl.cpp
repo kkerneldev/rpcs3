@@ -1,6 +1,7 @@
 #include "stdafx.h"
 #include "Emu/Cell/PPUModule.h"
 #include "Emu/IdManager.h"
+#include "Emu/Cell/lv2/sys_event.h"
 
 #include "cellGame.h"
 #include "cellSysutil.h"
@@ -288,17 +289,36 @@ error_code cellNetCtlGetInfo(s32 code, vm::ptr<CellNetCtlInfo> info)
 	return CELL_OK;
 }
 
+static void send_netstart_event(u32 process_id, u64 status)
+{
+	// Firmware cellSysutilCheckCallback reads (dispatcher, status, param)
+	// from one of four IPC queues allocated by libsysutil.
+	constexpr u64 sysutil_queue_key = 0x8006010000000100;
+	const auto [queue, found] = idm::select<lv2_obj, lv2_event_queue>([&](u32, u32 owner, lv2_event_queue& queue)
+	{
+		return owner == process_id && (queue.key & ~3ull) == sysutil_queue_key;
+	});
+	if (found)
+	{
+		const auto result = queue->send(0, 0x100, status, 0);
+		cellNetCtl.trace("NetStart firmware callback: status=0x%llx, send result=0x%x", status, +result);
+		return;
+	}
+
+	sysutil_send_system_cmd(status, 0);
+}
+
 struct netstart_hack
 {
 	static constexpr std::string_view thread_name = "NetStart Hack";
 	atomic_t<bool> requires_psn = false;
 
-	void operator()(int) const
+	void operator()(u32 process_id) const
 	{
 		thread_ctrl::wait_for(500'000);
 
-		sysutil_send_system_cmd(CELL_SYSUTIL_NET_CTL_NETSTART_LOADED, 0);
-		sysutil_send_system_cmd(CELL_SYSUTIL_NET_CTL_NETSTART_FINISHED, 0);
+		send_netstart_event(process_id, CELL_SYSUTIL_NET_CTL_NETSTART_LOADED);
+		send_netstart_event(process_id, CELL_SYSUTIL_NET_CTL_NETSTART_FINISHED);
 	}
 };
 
@@ -331,7 +351,7 @@ error_code cellNetCtlNetStartDialogLoadAsync(vm::cptr<CellNetCtlNetStartDialogPa
 	// This is a hack for Diva F 2nd that registers the sysutil callback after calling this function.
 	auto& dialog = g_fxo->get<named_thread<netstart_hack>>();
 	dialog.requires_psn = param->type == CELL_NET_CTL_NETSTART_TYPE_NP;
-	dialog(0);
+	dialog(id_manager::g_process);
 
 	return CELL_OK;
 }
@@ -376,7 +396,7 @@ error_code cellNetCtlNetStartDialogUnloadAsync(vm::ptr<CellNetCtlNetStartDialogR
 		(!requires_psn || nph.get_psn_status() == SCE_NP_MANAGER_STATUS_ONLINE);
 	result->result = ready ? 0 : CELL_NET_CTL_ERROR_DIALOG_CANCELED;
 
-	sysutil_send_system_cmd(CELL_SYSUTIL_NET_CTL_NETSTART_UNLOADED, 0);
+	send_netstart_event(id_manager::g_process, CELL_SYSUTIL_NET_CTL_NETSTART_UNLOADED);
 	return CELL_OK;
 }
 
