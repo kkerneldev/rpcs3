@@ -42,10 +42,30 @@ static u64 rsx_timeStamp()
 	return get_timebased_time();
 }
 
-static void set_rsx_dmactl(rsx::thread* render, u64 get_put, lv2_rsx_context* context)
+static error_code set_rsx_dmactl(rsx::thread* render, u64 get_put, lv2_rsx_context* context)
 {
 	{
 		rsx::eng_lock rlock(render);
+		if (!context->inited)
+		{
+			return CELL_EINVAL;
+		}
+
+		if (render->lv2_context != context)
+		{
+			// An inactive FIFO has no decoder to reset. Apply the register write
+			// before returning so it cannot overwrite PUT on the next selection.
+			const auto owner = idm::get_unlocked<lv2_obj, lv2_process>(idm::id_index{context->belonging_process, nullptr});
+			if (!owner)
+			{
+				return CELL_ESRCH;
+			}
+
+			const u32 address = context->dma_address + ::offset32(&RsxDmaControl::put);
+			reinterpret_cast<atomic_be_t<u64>*>(owner->memory_4GB_model->base_addr + address)->release(get_put);
+			return CELL_OK;
+		}
+
 		render->fifo_ctrl->abort();
 
 		// Unconditional set
@@ -58,7 +78,7 @@ static void set_rsx_dmactl(rsx::thread* render, u64 get_put, lv2_rsx_context* co
 				{
 					// Retry
 					cpu->state += cpu_flag::again;
-					return;
+					return CELL_OK;
 				}
 			}
 
@@ -80,13 +100,15 @@ static void set_rsx_dmactl(rsx::thread* render, u64 get_put, lv2_rsx_context* co
 				{
 					// Retry
 					cpu->state += cpu_flag::again;
-					return;
+					return CELL_OK;
 				}
 			}
 
 			thread_ctrl::wait_for(1000);
 		}
 	}
+
+	return CELL_OK;
 }
 
 lv2_rsx_context::lv2_rsx_context() noexcept
@@ -532,6 +554,7 @@ error_code sys_rsx_context_free(ppu_thread& ppu, u32 context_id)
 	sys_event_queue_destroy(ppu, queue_id, SYS_EVENT_QUEUE_DESTROY_FORCE);
 
 	render->serialized = false;
+	rsx_context->inited = false;
 	if (render->lv2_context == rsx_context.get())
 	{
 		render->lv2_context = nullptr;
@@ -708,8 +731,7 @@ error_code sys_rsx_context_attribute(u32 context_id, u32 package_id, u64 a3, u64
 		const u64 get_put = put << 32 | get;
 
 		std::lock_guard lock(render->sys_rsx_mtx);
-		set_rsx_dmactl(render, get_put, rsx_context.get());
-		break;
+		return set_rsx_dmactl(render, get_put, rsx_context.get());
 	}
 	case 0x100: // Display mode set
 		break;
