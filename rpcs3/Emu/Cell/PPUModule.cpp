@@ -2930,7 +2930,8 @@ shared_ptr<lv2_process> ppu_load_self(const ppu_exec_object& elf, shared_ptr<lv2
 			init_fxo_for_exec(process_ptr, ar, false);
 		}
 
-		if (!ar && !Emu.IsVsh())
+		// A live VSH creates the IPC objects itself, including when it starts a child process.
+		if (!ar && !Emu.IsVshControlled())
 		{
 			init_system_shared_memory();
 		}
