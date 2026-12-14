@@ -1069,9 +1069,13 @@ namespace rsx
 	{
 		bool changed = false;
 
-		if (fifo_ctrl)
+		if (lv2_context && fifo_ctrl)
 		{
 			fifo_ctrl->sync_get();
+			lv2_context->fifo_return_address = fifo_ret_addr;
+			lv2_context->fifo_saved_return_address = saved_fifo_ret;
+			lv2_context->fifo_restore_point = restore_point;
+			lv2_context->fifo_code_start = last_known_code_start;
 		}
 
 		idm::select<lv2_rsx_context>([&](u32 id, u32 proc, lv2_rsx_context& context)
@@ -1099,6 +1103,10 @@ namespace rsx
 		{
 			fifo_ctrl = std::make_unique<::rsx::FIFO::FIFO_control>(this);
 			fifo_ctrl->set_get(ctrl->get);
+			fifo_ret_addr = lv2_context->fifo_return_address;
+			saved_fifo_ret = lv2_context->fifo_saved_return_address;
+			restore_point = lv2_context->fifo_restore_point;
+			last_known_code_start = lv2_context->fifo_code_start;
 		}
 
 		if (!lv2_context)

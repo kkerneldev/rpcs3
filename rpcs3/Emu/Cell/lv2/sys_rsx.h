@@ -4,6 +4,7 @@
 #include "Emu/Cell/lv2/sys_sync.h"
 #include "Emu/Cell/ErrorCodes.h"
 #include "Emu/RSX/Core/RSXIOMap.hpp"
+#include "Emu/RSX/gcm_enums.h"
 
 class cpu_thread;
 
@@ -181,6 +182,12 @@ struct lv2_rsx_context
 	u32 belonging_process = umax; // Debug information
 
 	atomic_t<u64> new_get_put = umax;
+
+	// FIFO execution state while this context is not selected.
+	u32 fifo_return_address = gcm::RSX_CALL_STACK_EMPTY;
+	u32 fifo_saved_return_address = gcm::RSX_CALL_STACK_EMPTY;
+	u32 fifo_restore_point = 0;
+	u32 fifo_code_start = 0;
 
 	lv2_rsx_context() noexcept;
 	lv2_rsx_context(utils::serial& ar) noexcept;
