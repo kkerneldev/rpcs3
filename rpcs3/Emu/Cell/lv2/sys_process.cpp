@@ -286,12 +286,37 @@ u64 lv2_process::ki11_self()
 
 	remove_handles(FN(destroy_cond(this_ppu, x, true)));
 
-	// idm::select<lv2_obj, lv2_mutex>([&](u32 id, lv2_mutex& ppu)
-	// {
-	// 	IDs.emplace_back(id);
-	// });
+	idm::select<lv2_obj, lv2_mutex>([&](u32 id, lv2_mutex&)
+	{
+		IDs.emplace_back(id);
+	});
 
-	// remove_handles(FN(sys_cond_signal_all(ppu, x), _sys_lwcond_destroy(ppu, x)));
+	// Close this process's remaining handles after detaching its condition waiters.
+	remove_handles([&](u32 id)
+	{
+		idm::withdraw<lv2_obj, lv2_mutex>(id, [&](lv2_mutex& mutex)
+		{
+			std::lock_guard lock(mutex.mutex);
+			auto control = mutex.control.load();
+			for (auto* waiter = control.sq; waiter;)
+			{
+				auto* next = waiter->next_cpu;
+				if (waiter->proc_id == self_id)
+					mutex.unqueue(control.sq, waiter);
+				waiter = next;
+			}
+			mutex.control = control;
+
+			if (terminate_threads.contains(control.owner))
+			{
+				mutex.lock_count = 0;
+				if (auto* waiter = mutex.reown<ppu_thread>(); waiter && cpu_flag::again - waiter->state)
+					mutex.awake(waiter);
+			}
+
+			lv2_obj::on_id_destroy(mutex, mutex.key);
+		});
+	});
 
 	idm::select<lv2_rsx_context>([&](u32 id, lv2_rsx_context& ppu)
 	{
@@ -300,8 +325,10 @@ u64 lv2_process::ki11_self()
 
 	remove_handles(FN(sys_rsx_context_free(this_ppu, x)));
 
-	// May error if no memory allocation was made
-	sys_rsx_memory_free(this_ppu, 0x5A5A5A5A);
+	if (rsx_info->local_mem_size)
+	{
+		sys_rsx_memory_free(this_ppu, 0x5A5A5A5A);
+	}
 
 	cleanup_process_vm_areas();
 
