@@ -60,6 +60,7 @@ namespace rsx
 
 		// Local RSX memory base (known as constant)
 		constexpr u32 local_mem_base = 0xC0000000;
+		constexpr u32 vsh_plane_size = 0x1000000;
 	}
 
 	// Base for resources with reference counting

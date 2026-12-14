@@ -289,7 +289,9 @@ error_code sys_rsx_memory_allocate(cpu_thread& cpu, vm::ptr<u32> mem_handle, vm:
 	// TODO(?): Implement
 	ensure(!rsx_info->local_mem_size);
 
-	if (vm::falloc(rsx::constants::local_mem_base, mem_size, vm::video))
+	// VSH's system plane has its own DMA aperture after its normal local memory.
+	const u32 plane_size = Emu.IsVsh() && mem_size <= 0x8000000 ? rsx::constants::vsh_plane_size : 0;
+	if (vm::falloc(rsx::constants::local_mem_base, mem_size + plane_size, vm::video))
 	{
 		rsx_info->local_mem_size = mem_size;
 

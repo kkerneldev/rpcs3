@@ -160,6 +160,19 @@ namespace rsx
 			break;
 		}
 
+		case CELL_GCM_CONTEXT_DMA_VSH_SYSTEM_PLANE:
+		{
+			const u32 local_size = render->lv2_rsx_process->local_mem_size;
+			if (local_size && local_size <= 0x8000000 && Emu.IsVsh() &&
+				offset < constants::vsh_plane_size && size_to_check <= constants::vsh_plane_size - offset)
+			{
+				return constants::local_mem_base + local_size + offset;
+			}
+
+			msg = "VSH system plane offset out of range!"sv;
+			break;
+		}
+
 		case CELL_GCM_CONTEXT_DMA_MEMORY_HOST_BUFFER:
 		case CELL_GCM_LOCATION_MAIN:
 		{
@@ -1139,7 +1152,16 @@ namespace rsx
 				id_manager::g_process = process;
 				id_manager::g_id = id;
 				const auto acquired = lv2_process::acquire_globals(process);
-				sys_rsx_context_attribute(idm::last_id<lv2_rsx_context>(), 0xFED, 1, get_guest_system_time(post_event_time), 0, 0);
+				const auto owner = idm::get_unlocked<lv2_obj, lv2_process>(process);
+				const auto& rsx_process = owner->rsx_info;
+				if (rsx_process->display_semaphore_release_pending.exchange(false))
+				{
+					// VSH waits for the display engine to release this semaphore at vblank.
+					const u32 address = rsx_process->device_addr[8] + 0x30;
+					vm::write<atomic_t<RsxSemaphore>>(address, 0u);
+					rsx_log.trace("Vblank released VSH display semaphore: context=0x%x, address=0x%x", id, address);
+				}
+				sys_rsx_context_attribute(id, 0xFED, 1, post_time, 0, 0);
 			}
 
 			// Restore

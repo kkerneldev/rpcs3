@@ -3,6 +3,7 @@
 #include "nv47_sync.hpp"
 
 #include "Emu/RSX/RSXThread.h"
+#include "Emu/System.h"
 #include "Emu/system_config.h"
 
 #include "context_accessors.define.h"
@@ -136,13 +137,20 @@ namespace rsx
 				return;
 			}
 
-			if (addr == RSX(ctx)->lv2_rsx_process->device_addr[8] + 0x30 && !arg)
+			auto& process = *RSX(ctx)->lv2_rsx_process;
+			const bool is_display_semaphore = addr == process.device_addr[8] + 0x30;
+			const bool release_on_vblank = is_display_semaphore && arg == 1 && Emu.IsVsh();
+			if (is_display_semaphore && !arg)
 			{
 				// HW flip synchronization related, 1 is not written without display queue command (TODO: make it behave as real hw)
 				arg = 1;
 			}
 
 			util::write_gcm_label<false, true>(ctx, reg, addr, arg);
+			if (release_on_vblank)
+			{
+				process.display_semaphore_release_pending.release(true);
+			}
 		}
 	}
 }
