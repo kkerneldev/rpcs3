@@ -369,6 +369,7 @@ error_code sys_spu_thread_initialize(ppu_thread&, vm::ptr<u32> thread, u32 group
 error_code sys_spu_thread_set_argument(ppu_thread&, u32 id, vm::ptr<sys_spu_thread_argument> arg);
 error_code sys_spu_thread_group_create(ppu_thread&, vm::ptr<u32> id, u32 num, s32 prio, vm::ptr<reduced_sys_spu_thread_group_attribute> attr);
 error_code sys_spu_thread_group_destroy(ppu_thread&, u32 id);
+error_code destroy_spu_thread_group(ppu_thread&, u32 id, bool process_exit);
 error_code sys_spu_thread_group_start(ppu_thread&, u32 id);
 error_code sys_spu_thread_group_suspend(ppu_thread&, u32 id);
 error_code sys_spu_thread_group_resume(ppu_thread&, u32 id);

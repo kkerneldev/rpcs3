@@ -246,7 +246,12 @@ u64 lv2_process::ki11_self()
 		IDs.emplace_back(id);
 	});
 
-	remove_handles(FN(sys_spu_thread_group_terminate(this_ppu, x, 0), sys_spu_thread_group_destroy(this_ppu, x)));
+	for (const u32 id : IDs)
+	{
+		// The SPU host threads have already exited. They cannot advance stop_count.
+		destroy_spu_thread_group(this_ppu, id, true);
+	}
+	IDs.clear();
 
 	idm::select<lv2_obj, lv2_event_port>([&](u32 id, lv2_event_port& ppu)
 	{
@@ -267,14 +272,16 @@ u64 lv2_process::ki11_self()
 		IDs.emplace_back(id);
 	});
 
-	remove_handles(FN(_sys_lwcond_signal_all(this_ppu, x, 0, 2), _sys_lwcond_destroy(this_ppu, x)));
+	// These lightweight conditions are process-local and their threads have already
+	// been joined. Guest signal/destroy can wait for the suspended exiting PPU.
+	remove_handles(FN(idm::remove<lv2_obj, lv2_lwcond>(x)));
 
 	idm::select<lv2_obj, lv2_cond>([&](u32 id, lv2_cond& ppu)
 	{
 		IDs.emplace_back(id);
 	});
 
-	remove_handles(FN(sys_cond_signal_all(this_ppu, x), _sys_lwcond_destroy(this_ppu, x)));
+	remove_handles(FN(destroy_cond(this_ppu, x, true)));
 
 	// idm::select<lv2_obj, lv2_mutex>([&](u32 id, lv2_mutex& ppu)
 	// {
@@ -292,6 +299,8 @@ u64 lv2_process::ki11_self()
 
 	// May error if no memory allocation was made
 	sys_rsx_memory_free(this_ppu, 0x5A5A5A5A);
+
+	cleanup_process_vm_areas();
 
 	extern shared_ptr<named_thread<ppu_thread>> use_ppu_thread_cleaner(u32 id);
 
@@ -739,7 +748,7 @@ error_code sys_process_kill(ppu_thread& ppu, u32 pid)
 	return CELL_OK;
 }
 
-error_code process_wait_for_child(ppu_thread& ppu, u32 claimed_id, vm::ptr<u32> target_pid, vm::ptr<u32> process_status, void* data_returned, u64 data_size, vm::ptr<u32> data_written, u64 flags)
+static error_code process_wait_for_child(ppu_thread& ppu, u32 claimed_id, vm::ptr<u32> target_pid, vm::ptr<u32> process_status, vm::ptr<void> data_returned, vm::ptr<u32> data_written, u64 flags)
 {
 	if (claimed_id == umax)
 	{
@@ -761,6 +770,15 @@ error_code process_wait_for_child(ppu_thread& ppu, u32 claimed_id, vm::ptr<u32> 
 		return CELL_ENOCHILD;
 	}
 
+	const auto writable = [&](vm::ptr<u32> ptr)
+	{
+		return ptr && vm::check_addr(ppu.vm_owner.get(), ptr.addr(), vm::page_writable, sizeof(u32));
+	};
+
+	if (!writable(target_pid) || (process_status && !writable(process_status)) ||
+		((data_returned || data_written) && !writable(data_written)))
+		return CELL_EFAULT;
+
 	const bool is_savestate = ppu.loaded_from_savestate;
 
 	auto child = idm::get_unlocked<lv2_obj, lv2_process>(idm::id_index(claimed_id, nullptr));
@@ -779,53 +797,33 @@ error_code process_wait_for_child(ppu_thread& ppu, u32 claimed_id, vm::ptr<u32> 
 
 	const auto res = is_savestate ? CellError{} : child->state.atomic_op([&](u32& state) -> CellError
 	{
-		if ((state % 65536) == PS3_PROCESS_ZOMBIE)
-		{
-			return CELL_EAGAIN;
-		}
-
 		if ((state & -65536) == PS3_PROCESS_IS_BEING_JOINED)
 		{
-			// This seems to join wait_for_chiled
-			ensure(false);
 			return CELL_EBUSY;
 		}
 
-		if ((state & -65536) == PS3_PROCESS_IS_DETACHED)
+		if ((state & -65536) == PS3_PROCESS_IS_DETACHED || state == PS3_PROCESS_IS_DESTROYED)
 		{
 			// Already detached, no track of child
 			return CELL_ENOCHILD;
 		}
 
+		const bool already_exited = (state % 65536) == PS3_PROCESS_ZOMBIE;
 		state |= PS3_PROCESS_IS_BEING_JOINED;
-		return {};
+		return already_exited ? CELL_EAGAIN : CellError{};
 	});
+
+	if (res != CELL_OK && res != CELL_EAGAIN)
+	{
+		ppu.cancel_sleep = 0;
+		return res;
+	}
 
 	if (res == CELL_EAGAIN)
 	{
-		while (!child->is_terminated)
-		{
-			// Wait for ki11_self() to complete
-			thread_ctrl::wait_on(child->is_terminated, 0);
-		}
-
-		//child->ki11_self();
-		ensure(idm::remove_verify<lv2_obj, lv2_process>(idm::id_index(claimed_id, nullptr), child));
 		ppu.cancel_sleep = 0;
-		ppu.state += cpu_flag::wait;
-		child.reset();
-		return CELL_OK;
 	}
-
-	if (res == CELL_ENOCHILD)
-	{
-		ppu.cancel_sleep = 0;
-		ppu.state += cpu_flag::wait;
-		child.reset();
-		return CELL_ENOCHILD;
-	}
-
-	if (lv2_obj::sleep(ppu))
+	else if (lv2_obj::sleep(ppu))
 	{
 		while (auto state = +ppu.state)
 		{
@@ -846,24 +844,25 @@ error_code process_wait_for_child(ppu_thread& ppu, u32 claimed_id, vm::ptr<u32> 
 		}
 	}
 
-	//child->ki11_self();
-	ensure(idm::remove_verify<lv2_obj, lv2_process>(idm::id_index(claimed_id, nullptr), child));
-
-	*process_status = child->exit_code;
-	*target_pid = claimed_id;
-
-	ppu.state += cpu_flag::wait;
-	child.reset();
-
-	// The difference between sys_process_wait_for_child2 and sys_process_wait_for_child
-	if (data_returned)
+	while (!child->is_terminated)
 	{
-		if (!data_written)
+		if (::is_stopped(+ppu.state))
 		{
-			return CELL_EFAULT;
+			ppu.state += cpu_flag::again;
+			return {};
 		}
 
-		*data_written = 0;
+		thread_ctrl::wait_on(child->is_terminated, 0, 10000);
+	}
+
+	if (!idm::remove_verify<lv2_obj, lv2_process>(idm::id_index(claimed_id, nullptr), child))
+		return CELL_ENOCHILD;
+
+	ppu.state += cpu_flag::wait;
+	if ((process_status && !process_status.try_write(child->exit_code)) || !target_pid.try_write(claimed_id) ||
+		(data_written && !data_written.try_write(0)))
+	{
+		return CELL_EFAULT;
 	}
 
 	return CELL_OK;
@@ -871,33 +870,35 @@ error_code process_wait_for_child(ppu_thread& ppu, u32 claimed_id, vm::ptr<u32> 
 
 error_code sys_process_wait_for_child(ppu_thread& ppu, vm::ptr<u32> target_pid, vm::ptr<u32> status, u64 flags)
 {
-	const u32 claimed_id = target_pid ? +*target_pid : 0;
+	ppu.state += cpu_flag::wait;
+
+	if (!ppu.has_root_perm)
+		return CELL_ENOSYS;
+
+	be_t<u32> claimed_id{};
+	if (!target_pid || !target_pid.try_read(claimed_id))
+		return CELL_EFAULT;
 
 	sys_process.todo("sys_process_wait_for_child(pid=%s (0x%x), status=*0x%x, flags=0x%llx", target_pid, claimed_id, status, flags);
 
-	if (!ppu.has_root_perm)
-	{
-		return CELL_ENOSYS;
-	}
-
-	return process_wait_for_child(ppu, claimed_id, target_pid, status, nullptr, 0, vm::null, flags);
+	return process_wait_for_child(ppu, claimed_id, target_pid, status, vm::null, vm::null, flags);
 }
 
 error_code sys_process_wait_for_child2(ppu_thread& ppu, vm::ptr<u32> target_pid, vm::ptr<u32> process_status, vm::ptr<void> data_returned, u64 data_size, vm::ptr<u32> data_written, u64 flags)
 {
 	ppu.state += cpu_flag::wait;
 
-	const u32 claimed_id = target_pid ? +*target_pid : 0;
+	if (!ppu.has_root_perm)
+		return CELL_ENOSYS;
+
+	be_t<u32> claimed_id{};
+	if (!target_pid || !target_pid.try_read(claimed_id))
+		return CELL_EFAULT;
 
 	sys_process.todo("sys_process_wait_for_child2(target_pid=%s (0x%x), process_status=%s, data_returned=%s, data_size=0x%llx, data_written=0x%llx, flags=0x%llx)",
 		target_pid, claimed_id, process_status, data_returned, data_size, data_written, flags);
 
-	if (!ppu.has_root_perm)
-	{
-		return CELL_ENOSYS;
-	}
-
-	return process_wait_for_child(ppu, claimed_id, target_pid, process_status, data_returned.get_ptr(), data_size, data_written, flags);
+	return process_wait_for_child(ppu, claimed_id, target_pid, process_status, data_returned, data_written, flags);
 }
 
 error_code sys_process_get_status(ppu_thread& ppu, u32 pid)
@@ -949,26 +950,20 @@ error_code sys_process_detach_child(ppu_thread& ppu, u32 pid)
 
 	const auto res = child->state.atomic_op([&](u32& state) -> CellError
 	{
-		if ((state % 65536) == PS3_PROCESS_ZOMBIE)
-		{
-			return CELL_EAGAIN;
-		}
-
 		if ((state & -65536) == PS3_PROCESS_IS_BEING_JOINED)
 		{
-			// This seems to join wait_for_chiled
-			ensure(false);
 			return CELL_EBUSY;
 		}
 
-		if ((state & -65536) == PS3_PROCESS_IS_DETACHED)
+		if ((state & -65536) == PS3_PROCESS_IS_DETACHED || state == PS3_PROCESS_IS_DESTROYED)
 		{
 			// Already detached, no track of child
 			return CELL_ENOCHILD;
 		}
 
+		const bool already_exited = (state % 65536) == PS3_PROCESS_ZOMBIE;
 		state |= PS3_PROCESS_IS_DETACHED;
-		return {};
+		return already_exited ? CELL_EAGAIN : CellError{};
 	});
 
 	if (res == CELL_EAGAIN)
@@ -1010,6 +1005,8 @@ void _sys_process_exit(ppu_thread& ppu, s32 status, u32 arg2, u32 arg3)
 		const auto current = ensure(idm::get_unlocked<lv2_obj, lv2_process>(id_manager::g_process));
 
 		current->exit_code = status;
+		// Publish the exit only after cleanup, so the parent can safely reap the process.
+		current->ki11_self();
 
 		bool remove_self = false;
 		bool signal_ppu = false;
@@ -1021,8 +1018,7 @@ void _sys_process_exit(ppu_thread& ppu, s32 status, u32 arg2, u32 arg3)
 
 			if ((state & -65536) == PS3_PROCESS_IS_BEING_JOINED)
 			{
-				// Let the joiner PPU do this
-				//remove_self = true;
+				// The waiting parent reaps the child.
 				signal_ppu = true;
 				state = PS3_PROCESS_IS_DESTROYED;
 				return;
@@ -1038,34 +1034,24 @@ void _sys_process_exit(ppu_thread& ppu, s32 status, u32 arg2, u32 arg3)
 			state |= PS3_PROCESS_ZOMBIE;
 		});
 
-		current->ki11_self();
-
 		if (remove_self)
 		{
 			ensure(idm::remove_verify<lv2_obj, lv2_process>(id_manager::g_process, current));
 		}
 		else if (signal_ppu)
 		{
-			// I don't want to save PPU information.. so the search for waiting PPU is manual (simplifying serialization)
+			// Find the wait syscall in the parent without storing a PPU pointer in savestates.
 			id_manager::g_process = current->parent_process;
-
-			bool signal = false;
 
 			idm::select<named_thread<ppu_thread>>([&, notify = lv2_obj::notify_all_t()](u32, ppu_thread& join_ppu)
 			{
 				const auto func = atomic_storage<const char*>::load(join_ppu.current_function);
 
-				if (join_ppu.state & cpu_flag::suspend && func && std::string_view(func).starts_with("sys_process_wait_for_child"sv) && func == atomic_storage<const char*>::load(join_ppu.current_function))
+				if (func && std::string_view(func).starts_with("sys_process_wait_for_child"sv) && func == atomic_storage<const char*>::load(join_ppu.current_function))
 				{
 					lv2_obj::awake(&join_ppu);
-					signal = true;
 				}
 			});
-
-			if (!signal)
-			{
-				fmt::throw_exception("PPU joiner thread of process was not found!");
-			}
 
 			id_manager::g_process = ppu.proc_id;
 		}

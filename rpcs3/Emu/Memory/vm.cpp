@@ -1374,9 +1374,11 @@ namespace vm
 		}
 	}
 
-	bool block_t::unmap(std::vector<std::pair<u64, u64>>* unmapped)
+	bool block_t::unmap(std::vector<std::pair<u64, u64>>* unmapped, bool process_teardown)
 	{
 		auto& m_map = (m.*block_map)();
+		const auto& locations = memory_4GB_model->locations;
+		const bool rsx_device_block = process_teardown && rsx_context < locations.size() && locations[rsx_context].get() == this;
 
 		if (m_id.exchange(0))
 		{
@@ -1420,7 +1422,11 @@ namespace vm
 							}
 						}
 
-						if (it->second.second.use_count() != mapping_refs.at(it->second.second.get()))
+						// The RSX device and shared mmapper handles can outlive this VM.
+						const bool externally_owned = rsx_device_block ||
+							(process_teardown && (flags & mapping_comp) && it->second.second->flags());
+						if (!externally_owned &&
+							it->second.second.use_count() != mapping_refs.at(it->second.second.get()))
 						{
 							fmt::throw_exception("External memory usage at block 0x%x (addr=0x%x, size=0x%x)", this->addr, it->first, size);
 						}
@@ -1931,9 +1937,9 @@ namespace vm
 		}
 	}
 
-	bool _unmap_block(const std::shared_ptr<block_t>& block, std::vector<std::pair<u64, u64>>* unmapped = nullptr)
+	bool _unmap_block(const std::shared_ptr<block_t>& block, std::vector<std::pair<u64, u64>>* unmapped = nullptr, bool process_teardown = false)
 	{
-		return block->unmap(unmapped);
+		return block->unmap(unmapped, process_teardown);
 	}
 
 	static bool _test_map(ps3_vm* memory_4GB_model, u32 addr, u32 size)
@@ -2453,7 +2459,7 @@ namespace vm
 			{
 				if (block)
 				{
-					_unmap_block(block);
+					_unmap_block(block, nullptr, true);
 					ensure(block.use_count() == 1);
 				}
 			}

@@ -126,6 +126,29 @@ error_code sys_vm_memory_map_different(ppu_thread& ppu, u64 vsize, u64 psize, u3
 	return sys_vm_memory_map(ppu, vsize, psize, cid, flag, policy, addr);
 }
 
+static bool unmap_vm_area(u32 id)
+{
+	return !!idm::withdraw<sys_vm_t>(id, [](sys_vm_t& vmo)
+	{
+		ensure(vm::unmap(vmo.addr).second);
+		vmo.ct->free(vmo.psize);
+		g_fxo->get<sys_vm_global_t>().total_vsize -= vmo.size;
+	});
+}
+
+void cleanup_process_vm_areas()
+{
+	std::vector<u32> ids;
+	idm::select<sys_vm_t>([&](u32 id, sys_vm_t&)
+	{
+		ids.push_back(id);
+	});
+	for (const u32 id : ids)
+	{
+		unmap_vm_area(id);
+	}
+}
+
 error_code sys_vm_unmap(ppu_thread& ppu, u32 addr)
 {
 	ppu.state += cpu_flag::wait;
@@ -138,18 +161,7 @@ error_code sys_vm_unmap(ppu_thread& ppu, u32 addr)
 		return CELL_EINVAL;
 	}
 
-	// Free block and info
-	const auto vmo = idm::withdraw<sys_vm_t>(sys_vm_t::find_id(addr), [&](sys_vm_t& vmo)
-	{
-		// Free block
-		ensure(vm::unmap(addr).second);
-
-		// Return memory
-		vmo.ct->free(vmo.psize);
-		g_fxo->get<sys_vm_global_t>().total_vsize -= vmo.size;
-	});
-
-	if (!vmo)
+	if (!unmap_vm_area(sys_vm_t::find_id(addr)))
 	{
 		return CELL_EINVAL;
 	}

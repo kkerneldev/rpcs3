@@ -57,6 +57,8 @@ struct sys_vm_t
 // Aux
 class ppu_thread;
 
+void cleanup_process_vm_areas();
+
 // SysCalls
 error_code sys_vm_memory_map(ppu_thread& ppu, u64 vsize, u64 psize, u32 cid, u64 flag, u64 policy, vm::ptr<u32> addr);
 error_code sys_vm_memory_map_different(ppu_thread& ppu, u64 vsize, u64 psize, u32 cid, u64 flag, u64 policy, vm::ptr<u32> addr);

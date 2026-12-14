@@ -1141,7 +1141,7 @@ error_code sys_spu_thread_group_create(ppu_thread& ppu, vm::ptr<u32> id, u32 num
 	return CELL_OK;
 }
 
-error_code sys_spu_thread_group_destroy(ppu_thread& ppu, u32 id)
+error_code destroy_spu_thread_group(ppu_thread& ppu, u32 id, bool process_exit)
 {
 	ppu.state += cpu_flag::wait;
 
@@ -1151,11 +1151,11 @@ error_code sys_spu_thread_group_destroy(ppu_thread& ppu, u32 id)
 
 	std::lock_guard lock(limits.mutex);
 
-	const auto group = idm::withdraw<lv2_spu_group>(id, [](lv2_spu_group& group) -> CellError
+	const auto group = idm::withdraw<lv2_spu_group>(id, [process_exit](lv2_spu_group& group) -> CellError
 	{
-		if (!group.run_state.fetch_op([](spu_group_status& state)
+		if (!group.run_state.fetch_op([process_exit](spu_group_status& state)
 		{
-			if (state <= SPU_THREAD_GROUP_STATUS_INITIALIZED)
+			if (process_exit || state <= SPU_THREAD_GROUP_STATUS_INITIALIZED)
 			{
  				state = SPU_THREAD_GROUP_STATUS_DESTROYED;
 				return true;
@@ -1196,6 +1196,11 @@ error_code sys_spu_thread_group_destroy(ppu_thread& ppu, u32 id)
 	}
 
 	return CELL_OK;
+}
+
+error_code sys_spu_thread_group_destroy(ppu_thread& ppu, u32 id)
+{
+	return destroy_spu_thread_group(ppu, id, false);
 }
 
 error_code sys_spu_thread_group_start(ppu_thread& ppu, u32 id)

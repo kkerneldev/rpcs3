@@ -41,6 +41,8 @@ struct lv2_cond final : lv2_obj
 
 class ppu_thread;
 
+error_code destroy_cond(ppu_thread& ppu, u32 cond_id, bool process_exit);
+
 // Syscalls
 
 error_code sys_cond_create(ppu_thread& ppu, vm::ptr<u32> cond_id, u32 mutex_id, vm::ptr<sys_cond_attribute_t> attr);

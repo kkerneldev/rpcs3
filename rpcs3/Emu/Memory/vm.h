@@ -220,8 +220,8 @@ namespace vm
 		bool try_alloc(u32 addr, u64 bflags, u32 size, std::shared_ptr<utils::shm>&&) const;
 
 		// Unmap block
-		bool unmap(std::vector<std::pair<u64, u64>>* unmapped = nullptr);
-		friend bool _unmap_block(const std::shared_ptr<block_t>&, std::vector<std::pair<u64, u64>>* unmapped);
+		bool unmap(std::vector<std::pair<u64, u64>>* unmapped = nullptr, bool process_teardown = false);
+		friend bool _unmap_block(const std::shared_ptr<block_t>&, std::vector<std::pair<u64, u64>>* unmapped, bool process_teardown);
 
 	public:
 		block_t(ps3_virtual_memory_object* memory_4GB_model, u32 addr, u32 size, u64 flags) noexcept;

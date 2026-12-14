@@ -119,7 +119,7 @@ error_code sys_cond_create(ppu_thread& ppu, vm::ptr<u32> cond_id, u32 mutex_id, 
 	return CELL_OK;
 }
 
-error_code sys_cond_destroy(ppu_thread& ppu, u32 cond_id)
+error_code destroy_cond(ppu_thread& ppu, u32 cond_id, bool process_exit)
 {
 	ppu.state += cpu_flag::wait;
 
@@ -129,7 +129,18 @@ error_code sys_cond_destroy(ppu_thread& ppu, u32 cond_id)
 	{
 		std::lock_guard lock(cond.mutex->mutex);
 
-		if (atomic_storage<ppu_thread*>::load(cond.sq))
+		if (process_exit)
+		{
+			// Exiting threads will not resume the wait syscall. Keep other processes' waiters.
+			for (auto* waiter = cond.sq; waiter;)
+			{
+				auto* next = waiter->next_cpu;
+				if (waiter->proc_id == id_manager::g_process)
+					cond.unqueue(cond.sq, waiter);
+				waiter = next;
+			}
+		}
+		else if (atomic_storage<ppu_thread*>::load(cond.sq))
 		{
 			return CELL_EBUSY;
 		}
@@ -155,6 +166,11 @@ error_code sys_cond_destroy(ppu_thread& ppu, u32 cond_id)
 	}
 
 	return CELL_OK;
+}
+
+error_code sys_cond_destroy(ppu_thread& ppu, u32 cond_id)
+{
+	return destroy_cond(ppu, cond_id, false);
 }
 
 error_code sys_cond_signal(ppu_thread& ppu, u32 cond_id)
