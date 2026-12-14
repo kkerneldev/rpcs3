@@ -218,8 +218,11 @@ u64 lv2_process::ki11_self()
 	};
 
 	// Clean mmapper handles
-	idm::select<lv2_memory>([&](u32 id, lv2_memory& mem)
+	idm::select<lv2_obj, lv2_memory>([&](u32 id, lv2_memory& mem)
 	{
+		if (id == mem.system_handle)
+			return;
+
 		mem.counters.at(id_manager::g_process) = 0;
 		IDs.emplace_back(id);
 	});
