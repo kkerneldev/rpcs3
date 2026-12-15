@@ -395,7 +395,8 @@ void game_enumeration<game_info_type>::parse_directories()
 			break;
 		}
 
-		if (!entry.is_directory || entry.name == "." || entry.name == "..")
+		// VSH stages package installs here before moving them to the title directory.
+		if (!entry.is_directory || entry.name == "." || entry.name == ".." || entry.name.starts_with("_INST_"))
 		{
 			continue;
 		}
