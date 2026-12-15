@@ -1,6 +1,7 @@
 #include "stdafx.h"
 
 #include "Emu/RSX/RSXThread.h"
+#include "Emu/System.h"
 #include "Emu/system_config.h"
 #include "Utilities/address_range.h"
 #include "util/fnv_hash.hpp"
@@ -74,6 +75,13 @@ namespace rsx
 		{
 			// Override
 			protection_strat = section_protection_strategy::lock;
+		}
+		else if (new_prot == utils::protection::ro && !locked && Emu.IsVshControlled())
+		{
+			// VSH and its child share a cache keyed by guest address, but use separate
+			// host mappings. Revalidate read-only textures by content so evicting a
+			// section from another process cannot strand a read-only host page.
+			protection_strat = section_protection_strategy::hash;
 		}
 
 		if (protection_strat == section_protection_strategy::lock)
