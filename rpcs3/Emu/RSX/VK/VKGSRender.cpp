@@ -873,6 +873,7 @@ VKGSRender::~VKGSRender()
 	m_rtts.destroy();
 
 	m_overlay_recording_img.reset();
+	m_vsh_game_frame.reset();
 	m_stencil_mirror_sampler.reset();
 
 	// Queries
@@ -1327,6 +1328,12 @@ void VKGSRender::clear_surface(u32 mask)
 
 	//clip region
 	std::tie(scissor_x, scissor_y, scissor_w, scissor_h) = rsx::clip_region<u16>(fb_width, fb_height, scissor_x, scissor_y, scissor_w, scissor_h, true);
+	if (m_vsh_plane_context == lv2_context_id && m_vsh_plane_info.address &&
+		std::ranges::find(m_framebuffer_layout.color_addresses, m_vsh_plane_info.address) != m_framebuffer_layout.color_addresses.end())
+	{
+		rsx_log.trace("VSH plane clear: mask=0x%x, alpha=%u, rect=%u,%u %ux%u",
+			mask, REGS(0)->clear_color_a(), scissor_x, scissor_y, scissor_w, scissor_h);
+	}
 	VkClearRect region = { { { scissor_x, scissor_y }, { scissor_w, scissor_h } }, 0, 1 };
 
 	const bool full_frame = (scissor_w == fb_width && scissor_h == fb_height);
@@ -1791,6 +1798,15 @@ void VKGSRender::do_local_task(rsx::FIFO::state state)
 		break;
 	}
 
+	if (m_vsh_fifo_probe_process == id_manager::g_process && m_vsh_game_frame &&
+		!in_begin_end && !is_stopped() && m_vsh_present_vblank != vblank_count)
+	{
+		// The system plane has no display flip of its own in game mode.
+		m_vsh_present_vblank = vblank_count;
+		rsx::display_flip_info_t info{};
+		flip(info);
+	}
+
 	if (m_overlay_manager)
 	{
 		const auto should_ignore = in_begin_end && state != rsx::FIFO::state::empty;
@@ -1865,6 +1881,22 @@ bool VKGSRender::load_program()
 			m_device->get_depth_bounds_support(),
 			!!(current_fragment_program.ctrl & RSX_SHADER_CONTROL_PROGRAMMABLE_BLENDING)
 		);
+
+		if (m_vsh_plane_context == lv2_context_id && m_vsh_plane_info.address)
+		{
+			for (u8 index = 0; index < m_draw_buffers.size(); ++index)
+			{
+				const u32 address = m_framebuffer_layout.color_addresses[m_draw_buffers[index]];
+				auto& blend = properties.state.att_state[index];
+				if (address == m_vsh_plane_info.address && blend.blendEnable &&
+					blend.alphaBlendOp == VK_BLEND_OP_ADD && blend.srcAlphaBlendFactor == VK_BLEND_FACTOR_ONE &&
+					blend.dstAlphaBlendFactor == VK_BLEND_FACTOR_ZERO)
+				{
+					// Preserve existing plane coverage beneath translucent XMB primitives.
+					blend.dstAlphaBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
+				}
+			}
+		}
 
 		properties.renderpass_key = m_current_renderpass_key;
 		if (m_program &&
@@ -2512,6 +2544,33 @@ void VKGSRender::prepare_rtts(rsx::framebuffer_creation_context context)
 	if (!m_graphics_state.test(rsx::rtt_config_valid))
 	{
 		return;
+	}
+
+	if (m_vsh_fifo_probe_process == id_manager::g_process && lv2_rsx_process && lv2_rsx_process->local_mem_size <= 0x8000000)
+	{
+		for (u32 i = 0; i < m_framebuffer_layout.color_addresses.size(); ++i)
+		{
+			if (rsx::method_registers->surface_dma(i) != CELL_GCM_CONTEXT_DMA_VSH_SYSTEM_PLANE ||
+				!m_framebuffer_layout.color_addresses[i] || !m_framebuffer_layout.actual_color_pitch[i])
+			{
+				continue;
+			}
+			const vk::present_surface_info plane{
+				m_framebuffer_layout.color_addresses[i], CELL_GCM_TEXTURE_A8R8G8B8,
+				m_framebuffer_layout.width, m_framebuffer_layout.height, m_framebuffer_layout.actual_color_pitch[i], 0};
+			if (m_vsh_plane_context != lv2_context_id || plane.address != m_vsh_plane_info.address)
+			{
+				rsx_log.trace("VSH system plane: context=0x%x, address=0x%x, pitch=0x%x, %ux%u",
+					lv2_context_id, plane.address, plane.pitch, plane.width, plane.height);
+				rsx_log.trace("VSH system plane registers: surface_format=0x%x, color_mask=0x%x, blend_enable=0x%x, blend_src=0x%x, blend_dst=0x%x, blend_equation=0x%x",
+					REGS(0)->registers[NV4097_SET_SURFACE_FORMAT], REGS(0)->registers[NV4097_SET_COLOR_MASK],
+					REGS(0)->registers[NV4097_SET_BLEND_ENABLE], REGS(0)->registers[NV4097_SET_BLEND_FUNC_SFACTOR],
+					REGS(0)->registers[NV4097_SET_BLEND_FUNC_DFACTOR], REGS(0)->registers[NV4097_SET_BLEND_EQUATION]);
+			}
+			m_vsh_plane_info = plane;
+			m_vsh_plane_context = lv2_context_id;
+			break;
+		}
 	}
 
 	if (m_draw_fbo && m_framebuffer_layout.ignore_change)

@@ -1310,6 +1310,15 @@ void VKGSRender::end()
 
 	// Load program execution environment
 	load_program_env();
+	if (m_vsh_plane_context == lv2_context_id && m_vsh_plane_info.address &&
+		std::ranges::find(m_framebuffer_layout.color_addresses, m_vsh_plane_info.address) != m_framebuffer_layout.color_addresses.end())
+	{
+		rsx_log.trace("VSH plane draw: fp=0x%x, mask=0x%x, blend=%u, alpha_test=%u, src=0x%x, dst=0x%x, equation=0x%x, rect=%d,%d %ux%u",
+			current_fragment_program.offset, REGS(0)->registers[NV4097_SET_COLOR_MASK], REGS(0)->blend_enabled(),
+			REGS(0)->alpha_test_enabled(), REGS(0)->registers[NV4097_SET_BLEND_FUNC_SFACTOR],
+			REGS(0)->registers[NV4097_SET_BLEND_FUNC_DFACTOR], REGS(0)->registers[NV4097_SET_BLEND_EQUATION],
+			m_scissor.offset.x, m_scissor.offset.y, m_scissor.extent.width, m_scissor.extent.height);
+	}
 	m_frame_stats.setup_time += m_profiler.duration();
 
 	// Apply write memory barriers

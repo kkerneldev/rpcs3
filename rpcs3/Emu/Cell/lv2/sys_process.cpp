@@ -29,6 +29,8 @@
 #include "sys_spu.h"
 #include "sys_rsx.h"
 
+LOG_CHANNEL(sys_process);
+
 lv2_process::lv2_process() noexcept
 	: lv2_process(null_ptr)
 {
@@ -192,6 +194,7 @@ u64 lv2_process::ki11_self()
 
 			if (cpu.second->try_get<spu_thread>())
 			{
+				sys_process.trace("Process 0x%x teardown: joining SPU 0x%x", self_id, cpu.first);
 				static_cast<named_thread<spu_thread>&>(*cpu.second).operator()();
 			}
 		}
@@ -204,6 +207,7 @@ u64 lv2_process::ki11_self()
 		break;
 	}
 
+	sys_process.trace("Process 0x%x teardown: threads joined", self_id);
 	std::vector<u32> IDs;
 
 	auto remove_handles = [&](std::function<void(u32)> syscall_func)
@@ -244,6 +248,7 @@ u64 lv2_process::ki11_self()
 
 	remove_handles(FN(this_ppu.id == x ? true : ensure(idm::remove<named_thread<ppu_thread>>(x))));
 
+	sys_process.trace("Process 0x%x teardown: PPU handles removed", self_id);
 	idm::select<lv2_spu_group>([&](u32 id, lv2_spu_group& ppu)
 	{
 		IDs.emplace_back(id);
@@ -252,9 +257,11 @@ u64 lv2_process::ki11_self()
 	for (const u32 id : IDs)
 	{
 		// The SPU host threads have already exited. They cannot advance stop_count.
+		sys_process.trace("Process 0x%x teardown: destroying SPU group 0x%x", self_id, id);
 		destroy_spu_thread_group(this_ppu, id, true);
 	}
 	IDs.clear();
+	sys_process.trace("Process 0x%x teardown: SPU groups removed", self_id);
 
 	idm::select<lv2_obj, lv2_event_port>([&](u32 id, lv2_event_port& ppu)
 	{
@@ -466,7 +473,6 @@ void default_tls_initializer::operator()(std::shared_ptr<utils::serial> serial) 
 	(*serial)(id_manager::g_process);
 }
 
-LOG_CHANNEL(sys_process);
 
 s32 process_getpid()
 {
@@ -1313,81 +1319,66 @@ error_code sys_process_spawns_a_self2(ppu_thread& ppu, vm::ptr<u32> pid, u32 pri
 	sys_process.todo("sys_process_spawns_a_self2(pid=*0x%x, primary_prio=0x%x, flags=0x%llx, stack=*0x%x, stack_size=0x%x, mem_id=0x%x, param_sfo=*0x%x, dbg_data=*0x%x"
 		, pid, primary_prio, flags, stack, stack_size, mem_id, param_sfo, dbg_data);
 
-	if (!vm::check_addr(ppu.vm_owner.get(), stack.addr(), 0, stack_size))
+	if (!ppu.has_root_perm)
+		return CELL_ENOSYS;
+
+	if (stack_size > 0x10000)
+		return CELL_E2BIG;
+
+	if (!pid || !vm::check_addr(ppu.vm_owner.get(), pid.addr(), vm::page_writable, sizeof(u32)) ||
+		!stack || stack_size < 2 * sizeof(u64) || !vm::check_addr(ppu.vm_owner.get(), stack.addr(), 0, stack_size))
 	{
 		return { CELL_EFAULT, stack };
 	}
 
 	std::vector<u8> paramsfo(0x40);
 
-	if (!vm::check_addr(ppu.vm_owner.get(), param_sfo.addr(), 0, 0x40))
+	if (!param_sfo || !vm::try_access(param_sfo.addr(), paramsfo.data(), static_cast<u32>(paramsfo.size()), false))
 	{
-		return {CELL_EFAULT, param_sfo.addr()};
+		return { CELL_EFAULT, param_sfo };
 	}
 
-	std::memcpy(paramsfo.data(), vm::base(param_sfo.addr()), 0x40);
-
-	// This syscall does something special: it provides a single buffer for all arguments
-	// All arguments must be contained within [stack, stack + stack_size]
-	// And instead of using offsets within the buffer, it provides direct addresses that must reisde in [stack, stack + stack_size] range
-	// But the actual buffer read is done once internally.
-	// So all arguments are extracted from the buffer of std::vector<u8> data manaually
+	// Both pointer lists use guest addresses into the same stack buffer. Read it once.
 	std::vector<u8> data(stack_size);
-	std::memcpy(data.data(), vm::base(stack.addr()), stack_size);
-
-	vm::bpptr<char, u64, u64> vpstr = vm::cast(stack.addr());
+	if (!vm::try_access(stack.addr(), data.data(), stack_size, false))
+		return CELL_EFAULT;
 
 	std::vector<std::string> argv;
 	std::vector<std::string> envp;
 
-	u64 faulting_address = stack.addr();
-
-	auto get_host_ptr = [&](vm::bpptr<char, u64, u64> addr) -> const char*
+	usz offset = 0;
+	// Leave room for the loader's startup frame on a 32 KiB PPU stack.
+	usz remaining = 0x4000;
+	const auto read_strings = [&](std::vector<std::string>& strings)
 	{
-		if (faulting_address != stack.addr())
+		while (offset + sizeof(u64) <= data.size())
 		{
-			return nullptr;
+			be_t<u64> address;
+			std::memcpy(&address, data.data() + offset, sizeof(address));
+			offset += sizeof(address);
+			if (!address)
+				return true;
+
+			const u64 index = +address - stack.addr();
+			if (index >= data.size())
+				return false;
+
+			const auto* start = reinterpret_cast<const char*>(data.data() + index);
+			const auto* end = static_cast<const char*>(std::memchr(start, 0, data.size() - index));
+			if (!end)
+				return false;
+
+			const usz storage = sizeof(u64) + utils::align<usz>(end - start + 1, 0x10);
+			if (storage > remaining)
+				return false;
+			remaining -= storage;
+			strings.emplace_back(start, end);
 		}
-
-		const auto data_ptr = read_from_ptr<vm::bpptr<char, u64, u64>>(data, addr.addr() - stack.addr());
-
-		if (!data_ptr)
-		{
-			return nullptr;
-		}
-
-		if (data_ptr.addr() < stack.addr() || data_ptr.addr() >= stack.addr() + stack_size)
-		{
-			// This is EFAULT
-			faulting_address = data_ptr.addr();
-			return nullptr;
-		}
-
-		return reinterpret_cast<const char*>(data.data() + (data_ptr.addr() - stack.addr()));
+		return false;
 	};
 
-	while (const char* ptr = get_host_ptr(vpstr++))
-	{
-		argv.emplace_back(ptr);
-		sys_process.notice(" *** arg: %s", argv.back());
-	}
-
-	while (const char* ptr = get_host_ptr(vpstr++))
-	{
-		envp.emplace_back(ptr);
-		sys_process.notice(" *** env: %s", envp.back());
-	}
-
-	if (faulting_address != stack.addr())
-	{
-		return { CELL_EFAULT, faulting_address };
-	}
-
-	//if (arg_size > 0x1030)
-	//{
-	//	// data.resize(0x1000);
-	//	// std::memcpy(data.data(), vm::base(arg.addr() + arg_size - 0x1000), 0x1000);
-	//}
+	if (!read_strings(argv) || argv.empty() || argv.front().empty() || !read_strings(envp))
+		return CELL_EFAULT;
 
 	const u32 old_proc = id_manager::g_process;
 	const auto saved = std::make_tuple(vm::g_base_addr, vm::g_sudo_addr, vm::g_exec_addr, vm::g_stat_addr, vm::g_vm_image);
@@ -1400,16 +1391,14 @@ error_code sys_process_spawns_a_self2(ppu_thread& ppu, vm::ptr<u32> pid, u32 pri
 	}
 
 	lv2_exitspawn(ppu, false, mem_ct, argv, envp, data, paramsfo);
+	const u32 new_proc = id_manager::g_process;
+	id_manager::g_process = old_proc;
+	std::tie(vm::g_base_addr, vm::g_sudo_addr, vm::g_exec_addr, vm::g_stat_addr, vm::g_vm_image) = saved;
 
 	if (ppu.gpr[3] != CELL_OK)
 	{
 		return CellError{static_cast<u32>(ppu.gpr[3])};
 	}
-
-	const u32 new_proc = id_manager::g_process;
-
-	id_manager::g_process = old_proc;
-	std::tie(vm::g_base_addr, vm::g_sudo_addr, vm::g_exec_addr, vm::g_stat_addr, vm::g_vm_image) = saved;
 
 	*pid = new_proc;
 

@@ -139,6 +139,7 @@ namespace rsx
 
 		void decide_rsx_context_queue(u64 game_priority, u64 operating_system_priority);
 		std::map<u32, u32> rsx_context_queue;
+		atomic_t<u32> m_vsh_fifo_probe_process = 0;
 
 		// Occlusion query
 		bool zcull_surface_active = false;
@@ -463,6 +464,7 @@ namespace rsx
 	public:
 		void reset();
 		void init(shared_ptr<lv2_rsx_context> _lv2_context, std::shared_ptr<lv2_rsx_process_info> _lv2_rsx_process, u32 id);
+		void request_vsh_fifo_probe(u32 process);
 
 		// Emu App/Game flip, only immediately flips when called from rsxthread
 		bool request_emu_flip(u32 buffer);

@@ -2798,6 +2798,17 @@ void ppu_thread::exec_task()
 
 		gv_zeroupper();
 
+		if (proc_id == lv2_process::id_base)
+		{
+			if (cia == 0xd9b24 || cia == 0xd9b70 || cia == 0xd9b84 || cia == 0xd9c54 || cia == 0xd9c74 || cia == 0xd9c7c || cia == 0xd9d2c ||
+				cia == 0xd91f4 || cia == 0xd948c || cia == 0xd90d8 || cia == 0xd90e8 || cia == 0xd95c0 || cia == 0x424934 ||
+				cia == 0x42fe24 || cia == 0x43356c || cia == 0x433980 || cia == 0x433994 ||
+				cia == 0x16eea8 || cia == 0x16fb10 || cia == 0x16fcd8)
+			{
+				ppu_log.warning("PS probe cia=0x%x r0=0x%llx r3=0x%llx r4=0x%llx r5=0x%llx r29=0x%llx r31=0x%llx lr=0x%llx", cia, gpr[0], gpr[3], gpr[4], gpr[5], gpr[29], gpr[31], lr);
+			}
+		}
+
 		// Execute instruction (may be step; execute only one instruction if state)
 		const auto op = reinterpret_cast<be_t<u32>*>(mem_ + u64{cia});
 		const auto fn = reinterpret_cast<ppu_intrp_func*>(cache + u64{cia} * 2);

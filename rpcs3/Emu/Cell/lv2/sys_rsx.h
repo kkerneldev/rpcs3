@@ -202,6 +202,7 @@ struct lv2_rsx_process_info
 	u32 device_addr[16]{ 0 };
 	u32 local_mem_size{ 0 };
 	atomic_t<bool> display_semaphore_release_pending = false;
+	atomic_t<u32> vsh_fifo_trace_frames = 0;
 
 	shared_mutex mutex;
 };

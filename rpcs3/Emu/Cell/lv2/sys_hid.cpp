@@ -9,9 +9,19 @@
 #include "Emu/Cell/Modules/cellPad.h"
 #include "Input/pad_thread.h"
 
-#include "sys_process.h"
-
 LOG_CHANNEL(sys_hid);
+
+extern bool is_input_allowed();
+
+namespace
+{
+	struct hid_focus
+	{
+		std::mutex mutex;
+		u32 master_pid = 0;
+		bool grabbed = false;
+	};
+}
 
 lv2_hidio_handle::lv2_hidio_handle(u32 port_no, u32 device_type) noexcept
 	: port_no(port_no)
@@ -71,7 +81,7 @@ error_code sys_hid_manager_open(ppu_thread& ppu, u8 device_type, u8 port_no, vm:
 
 error_code sys_hid_manager_ioctl(u32 hid_handle, u32 pkg_id, vm::ptr<void> buf, u64 buf_size)
 {
-	const bool trace = pkg_id == 4;
+	const bool trace = pkg_id == 4 || pkg_id == 0x11;
 	(trace ? sys_hid.trace :  sys_hid.todo)("sys_hid_manager_ioctl(hid_handle=0x%x, pkg_id=0x%llx, buf=*0x%x, buf_size=0x%llx)", hid_handle, pkg_id, buf, buf_size);
 
 	const auto handle = idm::get_unlocked<lv2_hidio_handle>(hid_handle % 256);
@@ -127,6 +137,41 @@ error_code sys_hid_manager_ioctl(u32 hid_handle, u32 pkg_id, vm::ptr<void> buf, 
 		info->vid = 0x054C;
 		info->pid = 0x0268;
 	}
+	else if (pkg_id == 0x11)
+	{
+		if (handle->real_id != hid_handle || handle->device_type != pad_type || buf_size != 1)
+		{
+			return CELL_EINVAL;
+		}
+
+		// VSH's basic_plugins polls this byte and opens the in-game menu on bit 7's falling edge.
+		u8 ps_status = 0;
+		{
+			std::lock_guard lock(pad::g_pad_mutex);
+			const auto handler = pad::get_pad_thread(true);
+			if (handler && is_input_allowed() && pad::g_enabled)
+			{
+				const auto& controller = handler->GetPads()[handle->port_no];
+				if (controller && controller->is_connected())
+				{
+					const bool pressed = std::any_of(controller->m_buttons_external.begin(), controller->m_buttons_external.end(),
+						[](const ButtonExternal& button)
+						{
+							return button.m_offset == CELL_PAD_BTN_OFFSET_DIGITAL1 && button.m_outKeyCode == CELL_PAD_CTRL_PS && button.m_pressed;
+						});
+					if (pressed || (controller->ldd && (controller->ldd_data.button[0] & CELL_PAD_CTRL_LDD_PS)))
+					{
+						ps_status = 0x80;
+					}
+				}
+			}
+		}
+
+		if (!vm::static_ptr_cast<u8>(buf).try_write(ps_status))
+		{
+			return CELL_EFAULT;
+		}
+	}
 	// pkg_id == 6 == setpressmode?
 	else if (pkg_id == 0x68)
 	{
@@ -139,9 +184,62 @@ error_code sys_hid_manager_ioctl(u32 hid_handle, u32 pkg_id, vm::ptr<void> buf, 
 
 error_code sys_hid_manager_check_focus()
 {
-	// spammy sys_hid.todo("sys_hid_manager_check_focus()");
+	auto& focus = g_fxo->get<hid_focus>();
+	std::lock_guard lock(focus.mutex);
+	if (!focus.master_pid)
+	{
+		return not_an_error(2);
+	}
 
-	return not_an_error(1);
+	const bool is_master = focus.master_pid == static_cast<u32>(process_getpid());
+	return not_an_error(is_master == focus.grabbed);
+}
+
+error_code sys_hid_manager_set_master_process(u32 pid)
+{
+	sys_hid.trace("sys_hid_manager_set_master_process(pid=0x%x)", pid);
+	if (!lv2_process::has_process_root_perm())
+	{
+		return CELL_ESRCH;
+	}
+	auto& focus = g_fxo->get<hid_focus>();
+	std::lock_guard lock(focus.mutex);
+	focus.master_pid = pid;
+	return CELL_OK;
+}
+
+error_code sys_hid_manager_grab_focus(u32 pid)
+{
+	sys_hid.trace("sys_hid_manager_grab_focus(pid=0x%x)", pid);
+	if (!lv2_process::has_process_root_perm())
+	{
+		return CELL_ESRCH;
+	}
+	auto& focus = g_fxo->get<hid_focus>();
+	std::lock_guard lock(focus.mutex);
+	if (focus.master_pid != pid)
+	{
+		return CELL_EPERM;
+	}
+	focus.grabbed = true;
+	return CELL_OK;
+}
+
+error_code sys_hid_manager_release_focus(u32 pid)
+{
+	sys_hid.trace("sys_hid_manager_release_focus(pid=0x%x)", pid);
+	if (!lv2_process::has_process_root_perm())
+	{
+		return CELL_ESRCH;
+	}
+	auto& focus = g_fxo->get<hid_focus>();
+	std::lock_guard lock(focus.mutex);
+	if (focus.master_pid != pid)
+	{
+		return CELL_EPERM;
+	}
+	focus.grabbed = false;
+	return CELL_OK;
 }
 
 error_code sys_hid_manager_513(u64 a1, u64 a2, vm::ptr<void> buf, u64 buf_size)
@@ -203,7 +301,7 @@ error_code sys_hid_manager_add_hot_key_observer(u32 event_queue, vm::ptr<u32> un
 	return CELL_OK;
 }
 
-extern void pad_get_data(u32 port_no, CellPadData* data, bool get_periph_data);
+extern void pad_get_data(u32 port_no, CellPadData* data, bool get_periph_data, bool snapshot);
 
 error_code sys_hid_manager_read(u32 handle, u32 pkg_id, vm::ptr<void> buf, u64 buf_size)
 {
@@ -256,7 +354,7 @@ error_code sys_hid_manager_read(u32 handle, u32 pkg_id, vm::ptr<void> buf, u64 b
 		// cellPadGetData
 		// it returns just button array from 'CellPadData'
 		//auto data = vm::static_ptr_cast<u16[64]>(buf);
-		if ((pad_get_data(port_no, &tmpData, false), true) && tmpData.len > 0)
+		if ((pad_get_data(port_no, &tmpData, false, false), true) && tmpData.len > 0)
 		{
 			u64 cpySize = std::min(static_cast<u64>(tmpData.len) * sizeof(u16), buf_size * sizeof(u16));
 			memcpy(buf.get_ptr(), &tmpData.button, cpySize);
@@ -265,13 +363,23 @@ error_code sys_hid_manager_read(u32 handle, u32 pkg_id, vm::ptr<void> buf, u64 b
 	}
 	else if (pkg_id == 0x81)
 	{
-		// cellPadGetDataExtra?
-		if ((pad_get_data(port_no, &tmpData, false), true) && tmpData.len > 0)
+		// VSH treats the result as a byte count and polls independently of the game's cellPad reads.
+		pad_get_data(port_no, &tmpData, false, true);
+		if (tmpData.len <= CELL_PAD_LEN_NO_CHANGE || !buf_size)
 		{
-			u64 cpySize = std::min(static_cast<u64>(tmpData.len) * sizeof(u16), buf_size * sizeof(u16));
-			memcpy(buf.get_ptr(), &tmpData.button, cpySize);
-			return not_an_error(cpySize / 2);
+			return CELL_OK;
 		}
+
+		const u32 copy_size = static_cast<u32>(std::min(static_cast<u64>(tmpData.len) * sizeof(u16), buf_size));
+		if (tmpData.button[CELL_PAD_BTN_OFFSET_DIGITAL1] & CELL_PAD_CTRL_PS)
+		{
+			sys_hid.warning("PS probe read 0x81 port=%u digital1=0x%x bytes=%u", port_no, tmpData.button[CELL_PAD_BTN_OFFSET_DIGITAL1], copy_size);
+		}
+		if (!vm::try_access(buf.addr(), tmpData.button, copy_size, true))
+		{
+			return CELL_EFAULT;
+		}
+		return not_an_error(copy_size);
 	}
 
 	return CELL_OK;

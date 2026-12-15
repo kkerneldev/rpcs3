@@ -1067,6 +1067,19 @@ namespace rsx
 
 	void thread::decide_rsx_context_queue(u64 game_priority, u64 operating_system_priority)
 	{
+		const u32 preferred_process = m_vsh_fifo_probe_process;
+		u32 preferred_context = 0;
+		if (preferred_process)
+		{
+			idm::select<lv2_rsx_context>([&](u32 id, u32 proc, lv2_rsx_context& context)
+			{
+				if (proc == preferred_process && context.inited)
+				{
+					preferred_context = id;
+				}
+			});
+		}
+
 		bool changed = false;
 
 		if (lv2_context && fifo_ctrl)
@@ -1080,6 +1093,11 @@ namespace rsx
 
 		idm::select<lv2_rsx_context>([&](u32 id, u32 proc, lv2_rsx_context& context)
 		{
+			if (preferred_context && id != preferred_context)
+			{
+				return;
+			}
+
 			if (lv2_context != &context && !!context.inited)
 			{
 				changed = true;
@@ -1091,6 +1109,8 @@ namespace rsx
 				lv2_rsx_process = process->rsx_info.get();
 				vm::g_base_addr = process->memory_4GB_model->base_addr;
 				vm::g_sudo_addr = process->memory_4GB_model->sudo_addr;
+				vm::g_exec_addr = process->memory_4GB_model->exec_addr;
+				vm::g_stat_addr = process->memory_4GB_model->stat_addr;
 				vm::g_vm_image = process->memory_4GB_model;
 				id_manager::g_process = proc;
 				ctrl = vm::_ptr<RsxDmaControl>(lv2_context->dma_address);
@@ -1107,6 +1127,10 @@ namespace rsx
 			saved_fifo_ret = lv2_context->fifo_saved_return_address;
 			restore_point = lv2_context->fifo_restore_point;
 			last_known_code_start = lv2_context->fifo_code_start;
+			m_graphics_state |= pipeline_state::all_dirty;
+			m_textures_dirty.fill(true);
+			m_vertex_textures_dirty.fill(true);
+			rsx_log.trace("FIFO selected: context=0x%x, get=0x%x, put=0x%x", lv2_context_id, +ctrl->get, +ctrl->put);
 		}
 
 		if (!lv2_context)
@@ -1116,6 +1140,12 @@ namespace rsx
 			s_ctx.register_state = nullptr;
 			lv2_context_id = umax;
 		}
+	}
+
+void thread::request_vsh_fifo_probe(u32 process)
+	{
+		m_vsh_fifo_probe_process = process;
+		m_eng_interrupt_mask |= rsx::dma_control_interrupt;
 	}
 
 	void thread::post_vblank_event(u64 post_event_time)
@@ -1168,6 +1198,20 @@ namespace rsx
 					const u32 address = rsx_process->device_addr[8] + 0x30;
 					vm::write<atomic_t<RsxSemaphore>>(address, 0u);
 					rsx_log.trace("Vblank released VSH display semaphore: context=0x%x, address=0x%x", id, address);
+				}
+				if (rsx_process->vsh_fifo_trace_frames.fetch_op([](u32& frames)
+				{
+					if (frames)
+					{
+						--frames;
+					}
+				}))
+				{
+					idm::get<lv2_rsx_context>(id, [&](lv2_rsx_context& ctx)
+					{
+						const auto& dma = vm::_ref<RsxDmaControl>(ctx.dma_address);
+						rsx_log.trace("VSH FIFO at vblank: context=0x%x, get=0x%x, put=0x%x, ref=0x%x", id, +dma.get, +dma.put, +dma.ref);
+					});
 				}
 				sys_rsx_context_attribute(id, 0xFED, 1, post_time, 0, 0);
 			}
@@ -1502,6 +1546,8 @@ namespace rsx
 
 			if (m_eng_interrupt_mask & rsx::dma_control_interrupt && !is_stopped())
 			{
+				m_eng_interrupt_mask.clear(rsx::dma_control_interrupt);
+
 				if (const u64 get_put = !lv2_context ? u64{umax} : lv2_context->new_get_put.exchange(u64{umax});
 					get_put != umax)
 				{
@@ -1525,8 +1571,6 @@ namespace rsx
 					last_known_code_start = static_cast<u32>(get_put);
 					sync_point_request.release(true);
 				}
-
-				m_eng_interrupt_mask.clear(rsx::dma_control_interrupt);
 			}
 		}
 

@@ -205,6 +205,13 @@ namespace vk
 		void run(vk::command_buffer& cmd, vk::render_target* target, VkRect2D rect, u32 stencil_clear, u32 stencil_write_mask, VkRenderPass render_pass);
 	};
 
+	struct vsh_system_plane_pass : public overlay_pass
+	{
+		vsh_system_plane_pass();
+		void run(vk::command_buffer& cmd, const areau& viewport, vk::framebuffer* target,
+			vk::viewable_image& plane, VkRenderPass render_pass);
+	};
+
 	struct video_out_calibration_pass : public overlay_pass
 	{
 		union config_t

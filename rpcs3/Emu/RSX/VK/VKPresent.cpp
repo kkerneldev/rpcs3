@@ -542,6 +542,7 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 	// Scan memory for required data. This is done early to optimize waiting for the driver image acquire below.
 	vk::viewable_image* image_to_flip = nullptr;
 	vk::viewable_image* image_to_flip2 = nullptr;
+	vk::viewable_image* vsh_plane = nullptr;
 	bool anamorphic_game_frame = false;
 
 	if (lv2_context && info.buffer < lv2_context->display_buffers_count && buffer_width && buffer_height)
@@ -592,6 +593,46 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 
 		buffer_width = present_info.width;
 		buffer_height = present_info.height;
+	}
+
+	if (m_vsh_fifo_probe_process == id_manager::g_process && m_vsh_game_frame &&
+		lv2_rsx_process && lv2_rsx_process->local_mem_size <= 0x8000000 && !image_to_flip)
+	{
+		if (m_vsh_plane_context == lv2_context_id)
+		{
+			auto plane_info = m_vsh_plane_info;
+			vsh_plane = get_present_source(&plane_info, rsx::avconf{});
+		}
+		image_to_flip = m_vsh_game_frame.get();
+		buffer_width = image_to_flip->width();
+		buffer_height = image_to_flip->height();
+		anamorphic_game_frame = m_vsh_game_frame_anamorphic;
+	}
+	else if (image_to_flip && info.emu_flip && !isHLE && !avconfig.stereo_enabled &&
+		Emu.IsVshControlled() && !Emu.IsVsh())
+	{
+		const auto format = image_to_flip->format();
+		if (m_vsh_game_frame && (m_vsh_game_context != lv2_context_id || m_vsh_game_frame->format() != format ||
+			m_vsh_game_frame->width() != buffer_width || m_vsh_game_frame->height() != buffer_height))
+		{
+			vk::get_resource_manager()->dispose(m_vsh_game_frame);
+		}
+		if (!m_vsh_game_frame)
+		{
+			m_vsh_game_frame = std::make_unique<vk::viewable_image>(*m_device, m_device->get_memory_mapping().device_local,
+				VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_IMAGE_TYPE_2D, format, buffer_width, buffer_height, 1, 1, 1,
+				VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_TILING_OPTIMAL,
+				VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+				0, VMM_ALLOCATION_POOL_SWAPCHAIN);
+			m_vsh_game_context = lv2_context_id;
+		}
+		m_vsh_game_frame->change_layout(*m_current_command_buffer, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+		image_to_flip->push_layout(*m_current_command_buffer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+		const areai rect{0, 0, s32(buffer_width), s32(buffer_height)};
+		vk::copy_image(*m_current_command_buffer, image_to_flip, m_vsh_game_frame.get(), rect, rect);
+		image_to_flip->pop_layout(*m_current_command_buffer);
+		m_vsh_game_frame->change_layout(*m_current_command_buffer, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+		m_vsh_game_frame_anamorphic = anamorphic_game_frame;
 	}
 
 	if (info.emu_flip)
@@ -891,7 +932,7 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 		}
 	}
 
-	if (g_cfg.video.debug_overlay || has_overlay)
+	if (g_cfg.video.debug_overlay || has_overlay || vsh_plane)
 	{
 		if (target_layout != VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
 		{
@@ -921,6 +962,12 @@ void VKGSRender::flip(const rsx::display_flip_info_t& info)
 		}
 
 		direct_fbo->add_ref();
+
+		if (vsh_plane)
+		{
+			vk::get_overlay_pass<vk::vsh_system_plane_pass>()->run(*m_current_command_buffer,
+				areau(aspect_ratio), direct_fbo, *vsh_plane, single_target_pass);
+		}
 
 		render_overlays(direct_fbo, areau(aspect_ratio));
 

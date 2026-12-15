@@ -1286,5 +1286,18 @@ error_code sys_rsx_attribute(cpu_thread& cpu, u32 packageId, u32 a2, u32 a3, u32
 
 	sys_rsx.warning("sys_rsx_attribute(packageId=0x%x, a2=0x%x, a3=0x%x, a4=0x%x, a5=0x%x)", packageId, a2, a3, a4, a5);
 
+	if (packageId == 0x205 && a2 == 1 && (a3 == 1 || a3 == 2) && Emu.IsVsh())
+	{
+		if (a3 == 1)
+		{
+			const auto owner = idm::get_unlocked<lv2_obj, lv2_process>(id_manager::g_process);
+			owner->rsx_info->vsh_fifo_trace_frames = 60;
+		}
+		if (const auto render = rsx::get_current_renderer())
+		{
+			render->request_vsh_fifo_probe(a3 == 1 ? id_manager::g_process : 0);
+		}
+	}
+
 	return CELL_OK;
 }

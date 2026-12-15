@@ -8,6 +8,8 @@
 #include "Emu/Cell/ErrorCodes.h"
 #include "Emu/Cell/PPUThread.h"
 #include "Emu/Cell/SPUThread.h"
+#include "Emu/Cell/Modules/cellSysutil.h"
+#include "Emu/RSX/RSXThread.h"
 #include "sys_process.h"
 
 #include "util/asm.hpp"
@@ -814,6 +816,7 @@ error_code sys_event_port_send(u32 eport_id, u64 data1, u64 data2, u64 data3)
 	sys_event.trace("sys_event_port_send(eport_id=0x%x, data1=0x%llx, data2=0x%llx, data3=0x%llx)", eport_id, data1, data2, data3);
 
 	bool notified_thread = false;
+	bool game_exit_requested = false;
 
 	const auto port = idm::check<lv2_obj, lv2_event_port>(eport_id, [&, notify = lv2_obj::notify_all_t()](lv2_event_port& port) -> CellError
 	{
@@ -828,7 +831,10 @@ error_code sys_event_port_send(u32 eport_id, u64 data1, u64 data2, u64 data3)
 		{
 			const u64 source = port.name ? port.name : (u64{process_getpid() + 0u} << 32) | u64{eport_id};
 
-			return port.queue->send(source, data1, data2, data3, &notified_thread, ppu && port.queue->type == SYS_PPU_QUEUE ? &port : nullptr);
+			const auto result = port.queue->send(source, data1, data2, data3, &notified_thread, ppu && port.queue->type == SYS_PPU_QUEUE ? &port : nullptr);
+			game_exit_requested = !result && data1 == 0x100 && data2 == CELL_SYSUTIL_REQUEST_EXITGAME &&
+				(port.queue->key & ~3ull) == 0x8006010000000100;
+			return result;
 		}
 
 		return CELL_ENOTCONN;
@@ -837,6 +843,16 @@ error_code sys_event_port_send(u32 eport_id, u64 data1, u64 data2, u64 data3)
 	if (!port)
 	{
 		return CELL_ESRCH;
+	}
+
+	if (game_exit_requested && Emu.IsVsh())
+	{
+		// The game needs its FIFO to drain outstanding work during shutdown.
+		if (const auto render = rsx::get_current_renderer())
+		{
+			sys_event.notice("VSH requested game exit; resuming the game RSX queue");
+			render->request_vsh_fifo_probe(0);
+		}
 	}
 
 	if (ppu && notified_thread)

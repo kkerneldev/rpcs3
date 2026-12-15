@@ -195,6 +195,12 @@ private:
 	std::vector<vk::image*> m_fbo_images;
 
 	std::unique_ptr<vk::image> m_overlay_recording_img;
+	std::unique_ptr<vk::viewable_image> m_vsh_game_frame;
+	u32 m_vsh_game_context = umax;
+	bool m_vsh_game_frame_anamorphic = false;
+	u64 m_vsh_present_vblank = umax;
+	vk::present_surface_info m_vsh_plane_info{};
+	u32 m_vsh_plane_context = umax;
 
 	//Vertex layout
 	rsx::vertex_input_layout m_vertex_layout;

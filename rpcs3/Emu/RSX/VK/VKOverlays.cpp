@@ -877,6 +877,39 @@ namespace vk
 		overlay_pass::run(cmd, { 0, 0, target->width(), target->height() }, target, std::vector<vk::image_view*>{}, render_pass);
 	}
 
+	vsh_system_plane_pass::vsh_system_plane_pass()
+	{
+		vs_src =
+		#include "../Program/GLSLSnippets/GenericVSPassthrough.glsl"
+		;
+		fs_src = R"(
+#version 450
+layout(set=0, binding=0) uniform sampler2D fs0;
+layout(location=0) in vec2 tc0;
+layout(location=0) out vec4 color;
+
+void main()
+{
+	color = texture(fs0, tc0) * 0.8;
+}
+)";
+		m_num_uniform_buffers = 0;
+		renderpass_config.set_depth_mask(false);
+		renderpass_config.set_color_mask(0, true, true, true, true);
+		renderpass_config.set_attachment_count(1);
+		renderpass_config.enable_blend(0, VK_BLEND_FACTOR_ONE, VK_BLEND_FACTOR_ONE,
+			VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA, VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA,
+			VK_BLEND_OP_ADD, VK_BLEND_OP_ADD);
+	}
+
+	void vsh_system_plane_pass::run(vk::command_buffer& cmd, const areau& viewport, vk::framebuffer* target,
+		vk::viewable_image& plane, VkRenderPass render_pass)
+	{
+		plane.push_layout(cmd, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+		overlay_pass::run(cmd, viewport, target, {plane.get_view(rsx::default_remap_vector.with_encoding(VK_REMAP_IDENTITY))}, render_pass);
+		plane.pop_layout(cmd);
+	}
+
 	video_out_calibration_pass::video_out_calibration_pass()
 	{
 		vs_src =

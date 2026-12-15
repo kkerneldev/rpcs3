@@ -3879,6 +3879,7 @@ error_code sceNpManagerGetNpId(vm::ptr<SceNpId> npId)
 
 	if (nph.get_psn_status() == SCE_NP_MANAGER_STATUS_OFFLINE)
 	{
+		sceNp.trace("sceNpManagerGetNpId: returning SCE_NP_ERROR_OFFLINE");
 		return not_an_error(SCE_NP_ERROR_OFFLINE);
 	}
 

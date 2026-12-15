@@ -352,7 +352,7 @@ error_code cellPadClearBuf(u32 port_no)
 	return CELL_OK;
 }
 
-extern void pad_get_data(u32 port_no, CellPadData* data, bool get_periph_data = false)
+extern void pad_get_data(u32 port_no, CellPadData* data, bool get_periph_data = false, bool snapshot = false)
 {
 	auto& config = g_fxo->get<pad_info>();
 	const auto handler = pad::get_pad_thread();
@@ -368,7 +368,17 @@ extern void pad_get_data(u32 port_no, CellPadData* data, bool get_periph_data = 
 	const u32 setting = config.port_setting[port_no];
 	bool btnChanged = false;
 
-	CellPadData& output = pad->data;
+	CellPadData snapshot_data;
+	if (snapshot)
+	{
+		if (rinfo.ignore_input || !is_input_allowed())
+		{
+			data->len = CELL_PAD_LEN_NO_CHANGE;
+			return;
+		}
+		snapshot_data = pad->data;
+	}
+	CellPadData& output = snapshot ? snapshot_data : pad->data;
 
 	using pad_t = decltype(pad);
 
@@ -560,17 +570,20 @@ extern void pad_get_data(u32 port_no, CellPadData* data, bool get_periph_data = 
 		static std::array<steady_clock::time_point, CELL_PAD_MAX_PORT_NUM> last_update = { };
 		const auto now = steady_clock::now();
 
-		if (btnChanged || pad->m_buffer_cleared || now - last_update[port_no] >= 10ms)
+		if (snapshot || btnChanged || pad->m_buffer_cleared || now - last_update[port_no] >= 10ms)
 		{
 			data->len = CELL_PAD_LEN_CHANGE_SENSOR_ON;
-			last_update[port_no] = now;
+			if (!snapshot)
+			{
+				last_update[port_no] = now;
+			}
 		}
 		else
 		{
 			data->len = CELL_PAD_LEN_NO_CHANGE;
 		}
 	}
-	else if (btnChanged || pad->m_buffer_cleared)
+	else if (snapshot || btnChanged || pad->m_buffer_cleared)
 	{
 		// only give back valid data if a controller state changed
 		data->len = (setting & CELL_PAD_SETTING_PRESS_ON) ? CELL_PAD_LEN_CHANGE_PRESS_ON : CELL_PAD_LEN_CHANGE_DEFAULT;
@@ -581,7 +594,10 @@ extern void pad_get_data(u32 port_no, CellPadData* data, bool get_periph_data = 
 		data->len = CELL_PAD_LEN_NO_CHANGE;
 	}
 
-	pad->m_buffer_cleared = false;
+	if (!snapshot)
+	{
+		pad->m_buffer_cleared = false;
+	}
 
 	// only update parts of the output struct depending on the controller setting
 	if (data->len > CELL_PAD_LEN_NO_CHANGE)
