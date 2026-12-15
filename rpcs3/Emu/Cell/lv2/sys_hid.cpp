@@ -192,6 +192,7 @@ error_code sys_hid_manager_check_focus()
 	}
 
 	const bool is_master = focus.master_pid == static_cast<u32>(process_getpid());
+	sys_hid.trace("HID focus pid=0x%x master=0x%x grabbed=%u result=%u", static_cast<u32>(process_getpid()), focus.master_pid, focus.grabbed, is_master == focus.grabbed);
 	return not_an_error(is_master == focus.grabbed);
 }
 
@@ -371,6 +372,11 @@ error_code sys_hid_manager_read(u32 handle, u32 pkg_id, vm::ptr<void> buf, u64 b
 		}
 
 		const u32 copy_size = static_cast<u32>(std::min(static_cast<u64>(tmpData.len) * sizeof(u16), buf_size));
+		if (tmpData.button[CELL_PAD_BTN_OFFSET_DIGITAL2])
+		{
+			sys_hid.trace("HID snapshot pid=0x%x port=%u digital1=0x%x digital2=0x%x bytes=%u", static_cast<u32>(process_getpid()), port_no,
+				tmpData.button[CELL_PAD_BTN_OFFSET_DIGITAL1], tmpData.button[CELL_PAD_BTN_OFFSET_DIGITAL2], copy_size);
+		}
 		if (tmpData.button[CELL_PAD_BTN_OFFSET_DIGITAL1] & CELL_PAD_CTRL_PS)
 		{
 			sys_hid.warning("PS probe read 0x81 port=%u digital1=0x%x bytes=%u", port_no, tmpData.button[CELL_PAD_BTN_OFFSET_DIGITAL1], copy_size);
