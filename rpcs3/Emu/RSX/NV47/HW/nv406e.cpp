@@ -85,7 +85,7 @@ namespace rsx
 					if ((current - start) > tdr)
 					{
 						// If longer than driver timeout force exit
-						rsx_log.error("nv406e::semaphore_acquire has timed out. semaphore_address=0x%X", addr);
+						rsx_log.error("nv406e::semaphore_acquire has timed out. semaphore_address=0x%X, expected=0x%X, actual=0x%X", addr, arg, +sema);
 						break;
 					}
 				}
@@ -139,7 +139,6 @@ namespace rsx
 
 			auto& process = *RSX(ctx)->lv2_rsx_process;
 			const bool is_display_semaphore = addr == process.device_addr[8] + 0x30;
-			const bool release_on_vblank = is_display_semaphore && arg == 1 && Emu.IsVsh();
 			if (is_display_semaphore && !arg)
 			{
 				// HW flip synchronization related, 1 is not written without display queue command (TODO: make it behave as real hw)
@@ -147,7 +146,8 @@ namespace rsx
 			}
 
 			util::write_gcm_label<false, true>(ctx, reg, addr, arg);
-			if (release_on_vblank)
+			// The display label is shared by VSH and its game. Either FIFO can arm it.
+			if (is_display_semaphore && arg == 1 && Emu.IsVshControlled())
 			{
 				process.display_semaphore_release_pending.release(true);
 			}
