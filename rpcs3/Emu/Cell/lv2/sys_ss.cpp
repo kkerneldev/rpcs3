@@ -14,6 +14,7 @@
 
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <mutex>
 #include <shared_mutex>
 #include <unordered_set>
@@ -683,8 +684,11 @@ error_code sys_ss_secure_rtc(u64 cmd, u64 a2, u64 a3, u64 a4)
 		if (a2 > 1)
 			return 0x80010500; // bad packet id
 
-		// a3 is actual output, not 100% sure, but best guess is its tb val
-		vm::write64(::narrow<u32>(a3), get_timebased_time());
+		// cellRtcGetCurrentSecureTick adds this count of seconds to 2000-01-01 UTC.
+		using namespace std::chrono;
+		constexpr auto rtc_epoch = sys_days{year{2000}/January/1};
+		const auto elapsed = floor<seconds>(system_clock::now() - rtc_epoch);
+		vm::write64(::narrow<u32>(a3), static_cast<u64>(std::max<s64>(elapsed.count(), 0)));
 		// a4 is a pointer to status, non 0 on error
 		vm::write64(::narrow<u32>(a4), 0);
 		return CELL_OK;
