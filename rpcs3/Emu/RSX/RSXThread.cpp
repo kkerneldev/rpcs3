@@ -3479,7 +3479,16 @@ void thread::request_vsh_fifo_probe(u32 process)
 	{
 		if (!isHLE)
 		{
-			send_event(lv2_context, 0, event_data1, event_data2);
+			// This notification runs on the thread unmapping guest memory. The
+			// renderer may already be serving another process (for example VSH).
+			// Resolve the context in the caller's process, matching its VM mapping,
+			// and keep it alive while delivering the notification.
+			shared_ptr<lv2_rsx_context> context;
+			get_rsx_process_context(context);
+			if (context)
+			{
+				send_event(context.get(), 0, event_data1, event_data2);
+			}
 		}
 	}
 
