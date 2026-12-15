@@ -1291,7 +1291,18 @@ error_code sys_fs_open(ppu_thread& ppu, vm::cptr<char> path, s32 flags, vm::ptr<
 
 	auto [error, ppath, real, file, type] = lv2_file::open(vpath, flags, mode, arg.get_ptr(), size);
 
-	if (vpath.ends_with("EBOOT.BIN") && Emu.IsVsh())
+	if (error)
+	{
+		if (error == CELL_EEXIST)
+		{
+			return not_an_error(CELL_EEXIST);
+		}
+
+		return {g_fxo->get<lv2_fs_mount_info_map>().lookup(vpath) == &g_mp_sys_dev_hdd1 ? sys_fs.warning : sys_fs.error, error, path};
+	}
+
+	// The VSH installer opens its staged EBOOT.BIN for writing. Keep its real file handle.
+	if (flags == CELL_FS_O_RDONLY && vpath.ends_with("/EBOOT.BIN") && Emu.IsVsh())
 	{
 		static const unsigned char npd_data[] =
 		{
@@ -1315,16 +1326,6 @@ error_code sys_fs_open(ppu_thread& ppu, vm::cptr<char> path, s32 flags, vm::ptr<
 
 		file = unlicense_self(file, nullptr, std::span(npd_data, 0x80));
 		ensure(file);
-	}
-
-	if (error)
-	{
-		if (error == CELL_EEXIST)
-		{
-			return not_an_error(CELL_EEXIST);
-		}
-
-		return {g_fxo->get<lv2_fs_mount_info_map>().lookup(vpath) == &g_mp_sys_dev_hdd1 ? sys_fs.warning : sys_fs.error, error, path};
 	}
 
 	if (const u32 id = idm::import<lv2_fs_object, lv2_file>([&ppath = ppath, &file = file, mode, flags, &real = real, &type = type]() -> shared_ptr<lv2_file>
