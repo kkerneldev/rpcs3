@@ -835,6 +835,7 @@ static auto ppu_load_exports(const ppu_module<lv2_obj>& _module, ppu_linkage_inf
 {
 	const auto process = idm::get_unlocked<lv2_obj, lv2_process>(id_manager::g_process);
 	const auto func_manager = process->local_typemap->try_get<ppu_function_manager>();
+	const bool vsh_game = Emu.IsVshControlled() && !Emu.IsVsh() && !process->ELF_file_path.starts_with("/dev_flash/");
 
 	std::unordered_map<u32, u32> result;
 
@@ -991,7 +992,13 @@ static auto ppu_load_exports(const ppu_module<lv2_obj>& _module, ppu_linkage_inf
 				// Static function
 				const auto _sf = _sm && _sm->functions.count(fnid) ? &::at32(_sm->functions, fnid) : nullptr;
 
-				if (_sf && (_sf->flags & MFF_FORCED_HLE))
+				// Keep firmware sysutil IPC for the in-game XMB, while serving guest saves through RPCS3's VFS.
+				const bool use_hle_savedata = _sf && vsh_game && module_name == "cellSysutil" &&
+					std::string_view(_sf->name).starts_with("cellSaveData");
+				// Verify licenses against the active RPCS3 profile's RAP files while keeping firmware NP networking.
+				const bool use_hle_drm = vsh_game && module_name == "sceNp" &&
+					(fnid == ppu_generate_id("sceNpDrmIsAvailable") || fnid == ppu_generate_id("sceNpDrmIsAvailable2"));
+				if (_sf && ((_sf->flags & MFF_FORCED_HLE) || use_hle_savedata || use_hle_drm))
 				{
 					// Inject a branch to the HLE implementation
 					const u32 target = func_manager->func_addr(_sf->index, true);
