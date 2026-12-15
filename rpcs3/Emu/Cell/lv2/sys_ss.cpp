@@ -3,12 +3,18 @@
 
 #include "sys_process.h"
 #include "Emu/IdManager.h"
+#include "Emu/VFS.h"
 #include "Emu/Cell/timers.hpp"
 #include "Emu/Cell/PPUThread.h"
 #include "Emu/system_config.h"
 #include "util/sysinfo.hpp"
+#include "Crypto/aes.h"
+#include "Crypto/key_vault.h"
+#include "Crypto/sha1.h"
 
+#include <array>
 #include <charconv>
+#include <mutex>
 #include <shared_mutex>
 #include <unordered_set>
 
@@ -108,6 +114,19 @@ void fmt_class_string<sys_ss_rng_error>::format(std::string& out, u64 arg)
 
 LOG_CHANNEL(sys_ss);
 
+namespace
+{
+	bool ss_random_bytes(u8* buffer, u32 size)
+	{
+#ifdef _WIN32
+		return BCryptGenRandom(nullptr, buffer, size, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+#else
+		fs::file random{"/dev/urandom"};
+		return random && random.read(buffer, size) == size;
+#endif
+	}
+}
+
 error_code sys_ss_random_number_generator(u64 pkg_id, vm::ptr<void> buf, u64 size)
 {
 	sys_ss.warning("sys_ss_random_number_generator(pkg_id=%u, buf=*0x%x, size=0x%x)", pkg_id, buf, size);
@@ -137,22 +156,366 @@ error_code sys_ss_random_number_generator(u64 pkg_id, vm::ptr<void> buf, u64 siz
 
 	std::unique_ptr<u8[]> temp(new u8[size]);
 
-#ifdef _WIN32
-	if (auto ret = BCryptGenRandom(nullptr, temp.get(), static_cast<ULONG>(size), BCRYPT_USE_SYSTEM_PREFERRED_RNG))
-	{
-		fmt::throw_exception("sys_ss_random_number_generator(): BCryptGenRandom failed (0x%08x)", ret);
-	}
-#else
-	fs::file rnd{"/dev/urandom"};
-
-	if (!rnd || rnd.read(temp.get(), size) != size)
+	if (!ss_random_bytes(temp.get(), static_cast<u32>(size)))
 	{
 		fmt::throw_exception("sys_ss_random_number_generator(): Failed to generate pseudo-random numbers");
 	}
-#endif
 
 	std::memcpy(buf.get_ptr(), temp.get(), size);
 	return CELL_OK;
+}
+
+namespace
+{
+	// PFDB v3/v4 offsets, checked against LV2 4.93. See PSNserver/docs/XMB.md.
+	constexpr u32 pfd_file_size = 0x8000;
+	constexpr u32 pfd_table = 0x60;
+	constexpr u32 pfd_buckets = 0x78;
+	constexpr u32 pfd_record_size = 0x110;
+	constexpr u32 pfd_name_size = 0x41;
+	constexpr u32 pfd_metadata = 0x50;
+	constexpr u32 pfd_digest = 0x90;
+	constexpr u32 pfd_logical_size = 0x108;
+	constexpr u32 pfd_hash_size = 20;
+	constexpr u32 pfd_magic = 0x50464442;
+	constexpr u32 pfd_default_capacity = (pfd_file_size - pfd_buckets) / (8 + pfd_record_size + pfd_hash_size);
+	constexpr u8 pfd_v4_key[pfd_hash_size] = {
+		0x6b, 0x1a, 0xce, 0xa2, 0x46, 0xb7, 0x45, 0xfd, 0x8f, 0x93,
+		0x76, 0x3b, 0x92, 0x05, 0x94, 0xcd, 0x53, 0x48, 0x3b, 0x82,
+	};
+	using pfd_hash = std::array<u8, pfd_hash_size>;
+
+	u64 pfd_read_u64(const u8* bytes)
+	{
+		be_t<u64> value;
+		std::memcpy(&value, bytes, sizeof(value));
+		return value;
+	}
+
+	void pfd_write_u64(u8* bytes, u64 value)
+	{
+		const be_t<u64> encoded = value;
+		std::memcpy(bytes, &encoded, sizeof(encoded));
+	}
+
+	void pfd_crypt(u8* bytes, u32 size, const u8* iv, bool encrypt)
+	{
+		u8 iv_copy[16];
+		std::memcpy(iv_copy, iv, sizeof(iv_copy));
+		aes_context aes{};
+		if (encrypt)
+			aes_setkey_enc(&aes, SC_ISO_SERIES_KEY_1, 128);
+		else
+			aes_setkey_dec(&aes, SC_ISO_SERIES_KEY_1, 128);
+		aes_crypt_cbc(&aes, encrypt ? AES_ENCRYPT : AES_DECRYPT, size, iv_copy, bytes, bytes);
+	}
+
+	bool pfd_hash_matches(const u8* stored, const pfd_hash& expected)
+	{
+		u8 difference = 0;
+		for (u32 i = 0; i < expected.size(); i++)
+			difference |= stored[i] ^ expected[i];
+		return difference == 0;
+	}
+
+	struct protected_file_db
+	{
+		std::array<u8, pfd_file_size> bytes{};
+		u32 file_size = pfd_file_size;
+		u32 capacity = 0;
+		u32 reserved = 0;
+		u32 used = 0;
+		pfd_hash key{};
+
+		u8* bucket(u32 index) { return bytes.data() + pfd_buckets + index * 8; }
+		u8* record(u32 index) { return bucket(capacity) + index * pfd_record_size; }
+		u8* signature(u32 index) { return record(reserved) + index * pfd_hash_size; }
+
+		u32 bucket_index(std::string_view name) const
+		{
+			u64 hash = 0;
+			for (u8 c : name)
+				hash = hash * 31 + c;
+			return static_cast<u32>(hash % capacity);
+		}
+
+		void derive_key()
+		{
+			const u8* seed = bytes.data() + 0x48;
+			if (pfd_read_u64(bytes.data() + 8) == 4)
+				sha1_hmac(pfd_v4_key, sizeof(pfd_v4_key), seed, key.size(), key.data());
+			else
+				std::memcpy(key.data(), seed, key.size());
+		}
+
+		bool hash_signatures(bool verify)
+		{
+			std::array<bool, pfd_default_capacity> visited{};
+			u32 count = 0;
+			for (u32 i = 0; i < capacity; i++)
+			{
+				sha1_context chain{};
+				sha1_hmac_starts(&chain, key.data(), key.size());
+				for (u64 index = pfd_read_u64(bucket(i)); index < reserved;)
+				{
+					if (index >= used || visited[index])
+						return false;
+					visited[index] = true;
+					count++;
+					const u8* entry = record(static_cast<u32>(index));
+					const auto* name = reinterpret_cast<const char*>(entry + 8);
+					const auto* end = static_cast<const char*>(std::memchr(name, 0, pfd_name_size));
+					if (!end || end == name || bucket_index(std::string_view(name, end)) != i)
+						return false;
+					sha1_hmac_update(&chain, entry + 8, pfd_name_size);
+					sha1_hmac_update(&chain, entry + pfd_metadata, pfd_record_size - pfd_metadata);
+					index = pfd_read_u64(entry);
+				}
+				pfd_hash hash;
+				sha1_hmac_finish(&chain, hash.data());
+				if (verify && !pfd_hash_matches(signature(i), hash))
+					return false;
+				if (!verify)
+					std::memcpy(signature(i), hash.data(), hash.size());
+			}
+			return count == used;
+		}
+
+		bool hash_header(bool verify)
+		{
+			pfd_hash bottom, top;
+			sha1_hmac(key.data(), key.size(), signature(0), capacity * pfd_hash_size, bottom.data());
+			sha1_hmac(key.data(), key.size(), bytes.data() + pfd_table, pfd_buckets - pfd_table + capacity * 8, top.data());
+			if (verify)
+				return pfd_hash_matches(bytes.data() + 0x20, bottom) && pfd_hash_matches(bytes.data() + 0x34, top);
+			std::memcpy(bytes.data() + 0x20, bottom.data(), bottom.size());
+			std::memcpy(bytes.data() + 0x34, top.data(), top.size());
+			return true;
+		}
+
+		bool load(const fs::file& file, u64 version)
+		{
+			const u64 size = file.size();
+			if (size < pfd_buckets || size > bytes.size() || file.read(bytes.data(), size) != size)
+				return false;
+			file_size = static_cast<u32>(size);
+			const u64 stored_version = pfd_read_u64(bytes.data() + 8);
+			if (pfd_read_u64(bytes.data()) != pfd_magic || (stored_version != 3 && stored_version != 4) || (version && version != stored_version))
+				return false;
+			const u64 stored_capacity = pfd_read_u64(bytes.data() + 0x60);
+			const u64 stored_reserved = pfd_read_u64(bytes.data() + 0x68);
+			const u64 stored_used = pfd_read_u64(bytes.data() + 0x70);
+			if (!stored_capacity || stored_capacity > (size - pfd_buckets) / (8 + pfd_hash_size) || stored_reserved > pfd_default_capacity || stored_used > stored_reserved)
+				return false;
+			if (pfd_buckets + stored_capacity * (8 + pfd_hash_size) + stored_reserved * pfd_record_size > size)
+				return false;
+			capacity = static_cast<u32>(stored_capacity);
+			reserved = static_cast<u32>(stored_reserved);
+			used = static_cast<u32>(stored_used);
+			pfd_crypt(bytes.data() + 0x20, 0x40, bytes.data() + 0x10, false);
+			derive_key();
+			return hash_header(true) && hash_signatures(true);
+		}
+
+		bool initialize(u64 version)
+		{
+			if (!ss_random_bytes(bytes.data() + 0x10, 16) || !ss_random_bytes(bytes.data() + 0x48, pfd_hash_size))
+				return false;
+			pfd_write_u64(bytes.data(), pfd_magic);
+			pfd_write_u64(bytes.data() + 8, version);
+			capacity = reserved = pfd_default_capacity;
+			pfd_write_u64(bytes.data() + 0x60, capacity);
+			pfd_write_u64(bytes.data() + 0x68, reserved);
+			for (u32 i = 0; i < capacity; i++)
+				pfd_write_u64(bucket(i), reserved);
+			derive_key();
+			return true;
+		}
+
+		bool save(const std::string& path, bool overwrite = true)
+		{
+			if (!hash_signatures(false))
+				return false;
+			hash_header(false);
+			fs::pending_file pending(path);
+			pfd_crypt(bytes.data() + 0x20, 0x40, bytes.data() + 0x10, true);
+			return pending.file && pending.file.write(bytes.data(), file_size) == file_size && pending.commit(overwrite);
+		}
+
+		u8* find(std::string_view name)
+		{
+			for (u64 index = pfd_read_u64(bucket(bucket_index(name))); index < reserved;)
+			{
+				u8* entry = record(static_cast<u32>(index));
+				if (name == reinterpret_cast<const char*>(entry + 8))
+					return entry;
+				index = pfd_read_u64(entry);
+			}
+			return nullptr;
+		}
+
+		void add(std::string_view name)
+		{
+			u8* head = bucket(bucket_index(name));
+			u8* entry = record(used);
+			std::memset(entry, 0, pfd_record_size);
+			std::memcpy(entry, head, 8);
+			std::memcpy(entry + 8, name.data(), name.size());
+			pfd_write_u64(head, used++);
+			pfd_write_u64(bytes.data() + 0x70, used);
+		}
+	};
+
+	struct protected_file_db_handles
+	{
+		struct handle_info
+		{
+			std::string path;
+			bool writable;
+		};
+		std::mutex mutex;
+		std::unordered_map<u32, handle_info> handles;
+		u32 next_handle = 1;
+	};
+
+	bool pfd_guest_range(u64 address, u8 flags, u32 size)
+	{
+		return address && address <= u32{umax} - (size - 1) && vm::check_addr(static_cast<u32>(address), flags, size);
+	}
+}
+
+error_code sys_ss_protected_file_db(u64 op, u32 handle, vm::cptr<char> path, u64 length, u64 arg7, u64 arg8, u64 arg9, u64 arg10)
+{
+	sys_ss.trace("sys_ss_protected_file_db(op=0x%x)", op);
+
+	constexpr u32 pfd_missing = 0x80010508;
+	constexpr u32 pfd_invalid = 0x80010509;
+	constexpr u32 pfd_io_error = 0x8001050f;
+	constexpr u32 pfd_bad_signature = 0x80010514;
+	constexpr u32 pfd_unsupported = 0x8001051d;
+	const auto process = idm::get_unlocked<lv2_obj, lv2_process>(id_manager::g_process);
+	if (!process || !process->has_root_perm())
+		return CELL_ESRCH;
+
+	auto& state = process->local_typemap->get<protected_file_db_handles>();
+	std::lock_guard lock(state.mutex);
+
+	if (op == 0x02)
+		return state.handles.erase(handle) ? error_code{CELL_OK} : error_code{pfd_invalid};
+
+	const bool opening = op == 0x01 || op == 0x12;
+	if (!opening && op != 0x04 && op != 0x07 && op != 0x08 && op != 0x0b && op != 0x0c)
+		return pfd_unsupported;
+	if (!length || length > (opening ? 0x100 : pfd_name_size - 1) || !pfd_guest_range(path.addr(), vm::page_readable, static_cast<u32>(length + 1)))
+		return pfd_invalid;
+	const std::string name(path.get_ptr(), static_cast<usz>(length));
+	if (path.get_ptr()[length] || name.find('\0') != std::string::npos)
+		return pfd_invalid;
+
+	if (opening)
+	{
+		const u32 flags = op == 0x01 ? 0x42 : static_cast<u32>(arg7);
+		const u64 version = op == 0x01 ? 3 : arg8;
+		if (!pfd_guest_range(handle, vm::page_writable, 4) || (version != 0 && version != 3 && version != 4))
+			return pfd_invalid;
+		std::string vfs_path;
+		const std::string host_path = vfs::get(name, nullptr, &vfs_path);
+		if (host_path.empty() || !vfs_path.ends_with("/PARAM.PFD") || !vfs_path.starts_with("/dev_hdd0/home/"))
+			return pfd_invalid;
+
+		const bool create = (flags & 0x40) != 0;
+		protected_file_db db;
+		if (fs::file file{host_path}; file && file.size())
+		{
+			if (!db.load(file, version))
+				return pfd_bad_signature;
+		}
+		else
+		{
+			const bool empty = !!file;
+			if (!empty && fs::g_tls_error != fs::error::noent)
+				return pfd_io_error;
+			if (!create)
+				return empty ? pfd_io_error : pfd_missing;
+			file.close();
+			if (!db.initialize(version ? version : 3) || !db.save(host_path, empty))
+				return pfd_io_error;
+		}
+
+		while (!state.next_handle || state.handles.contains(state.next_handle))
+			state.next_handle++;
+		const u32 id = state.next_handle++;
+		state.handles.emplace(id, protected_file_db_handles::handle_info{host_path, (flags & 3) == 2});
+		*vm::ptr<u32>::make(handle) = id;
+		return CELL_OK;
+	}
+
+	const auto it = state.handles.find(handle);
+	if (it == state.handles.end())
+		return pfd_invalid;
+	const bool write = op == 0x04 || op == 0x07 || op == 0x0b;
+	if (write && !it->second.writable)
+		return pfd_io_error;
+
+	const auto& host_path = it->second.path;
+	protected_file_db db;
+	{
+		const fs::file file{host_path};
+		if (!file)
+			return fs::g_tls_error == fs::error::noent ? pfd_missing : pfd_io_error;
+		if (!db.load(file, 0))
+			return pfd_bad_signature;
+	}
+	u8* entry = db.find(name);
+	if (op == 0x04)
+	{
+		if (entry)
+			return 0x80010507u;
+		if (db.used == db.reserved)
+			return 0x80010506u;
+		db.add(name);
+		return db.save(host_path) ? error_code{CELL_OK} : error_code{pfd_io_error};
+	}
+	if (!entry)
+		return pfd_missing;
+
+	if (op == 0x0b || op == 0x0c)
+	{
+		if (arg7 >= 6 || !pfd_guest_range(arg8, write ? vm::page_readable : vm::page_writable, pfd_hash_size))
+			return pfd_invalid;
+		u8* digest = entry + pfd_digest + arg7 * pfd_hash_size;
+		u8* guest = vm::ptr<u8>::make(static_cast<u32>(arg8)).get_ptr();
+		if (!write)
+		{
+			std::memcpy(guest, digest, pfd_hash_size);
+			return CELL_OK;
+		}
+		std::memcpy(digest, guest, pfd_hash_size);
+	}
+	else
+	{
+		const u8 flags = write ? vm::page_readable : vm::page_writable;
+		if (!pfd_guest_range(arg7, vm::page_readable, pfd_hash_size) || !pfd_guest_range(arg8, flags, 16) || !pfd_guest_range(arg9, flags, 16) || (!write && !pfd_guest_range(arg10, vm::page_writable, 8)))
+			return pfd_invalid;
+		const u8* key = vm::cptr<u8>::make(static_cast<u32>(arg7)).get_ptr();
+		u8* first = vm::ptr<u8>::make(static_cast<u32>(arg8)).get_ptr();
+		u8* second = vm::ptr<u8>::make(static_cast<u32>(arg9)).get_ptr();
+		u8* metadata = entry + pfd_metadata;
+		if (!write)
+		{
+			pfd_crypt(metadata, 0x40, key, false);
+			std::memcpy(first, metadata, 16);
+			std::memcpy(second, metadata + 16, 16);
+			std::memcpy(vm::ptr<u8>::make(static_cast<u32>(arg10)).get_ptr(), entry + pfd_logical_size, 8);
+			return CELL_OK;
+		}
+		pfd_crypt(metadata, 0x40, key, false);
+		std::memcpy(metadata, first, 16);
+		std::memcpy(metadata + 16, second, 16);
+		pfd_crypt(metadata, 0x40, key, true);
+		pfd_write_u64(entry + pfd_logical_size, arg10);
+	}
+	return db.save(host_path) ? error_code{CELL_OK} : error_code{pfd_io_error};
 }
 
 error_code sys_ss_access_control_engine(u64 pkg_id, u64 a2, u64 a3)

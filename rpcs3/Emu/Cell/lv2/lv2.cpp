@@ -833,7 +833,7 @@ const std::array<std::pair<ppu_intrp_func_t, std::string_view>, 1024> g_ppu_sysc
 	uns_func, uns_func, uns_func, uns_func, uns_func, uns_func, //854-859  UNS
 
 	NULL_FUNC(sys_ss_get_cache_of_analog_sunset_flag),      //860 (0x35C)  AUTHID
-	NULL_FUNC(sys_ss_protected_file_db),                    //861  ROOT
+	BIND_SYSC(sys_ss_protected_file_db),                    //861  ROOT
 	BIND_SYSC(sys_ss_virtual_trm_manager),                  //862  ROOT
 	BIND_SYSC(sys_ss_update_manager),                       //863 (0x35F) ROOT
 	BIND_SYSC(sys_ss_sec_hw_framework),                     //864 (0x360) DBG
