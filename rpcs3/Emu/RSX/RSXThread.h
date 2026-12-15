@@ -137,9 +137,10 @@ namespace rsx
 		u32 restore_fifo_cmd = 0;
 		u32 restore_fifo_count = 0;
 
-		void decide_rsx_context_queue(u64 game_priority, u64 operating_system_priority);
+		void decide_rsx_context_queue(bool idle = false);
 		std::map<u32, u32> rsx_context_queue;
 		atomic_t<u32> m_vsh_fifo_probe_process = 0;
+		u64 m_next_idle_fifo_check = 0;
 
 		// Occlusion query
 		bool zcull_surface_active = false;

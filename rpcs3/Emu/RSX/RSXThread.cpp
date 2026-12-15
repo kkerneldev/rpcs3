@@ -1065,9 +1065,11 @@ namespace rsx
 		}
 	}
 
-	void thread::decide_rsx_context_queue(u64 game_priority, u64 operating_system_priority)
+	void thread::decide_rsx_context_queue(bool idle)
 	{
-		const u32 preferred_process = m_vsh_fifo_probe_process;
+		// VSH can request the system plane while a child is still preparing its first
+		// frame. Give VSH its turn, then let any other runnable FIFO drain.
+		const u32 preferred_process = idle ? 0u : +m_vsh_fifo_probe_process;
 		u32 preferred_context = 0;
 		if (preferred_process)
 		{
@@ -1093,16 +1095,21 @@ namespace rsx
 
 		idm::select<lv2_rsx_context>([&](u32 id, u32 proc, lv2_rsx_context& context)
 		{
-			if (preferred_context && id != preferred_context)
+			if ((idle && changed) || (preferred_context && id != preferred_context))
 			{
 				return;
 			}
 
 			if (lv2_context != &context && !!context.inited)
 			{
-				changed = true;
-
 				const auto process = ensure(idm::get_unlocked<lv2_obj, lv2_process>(proc));
+				auto* const dma = reinterpret_cast<RsxDmaControl*>(process->memory_4GB_model->base_addr + context.dma_address);
+				if (idle && (dma->put & ~3u) == dma->get)
+				{
+					return;
+				}
+
+				changed = true;
 
 				lv2_context = &context;
 				lv2_context_id = id;
@@ -1113,7 +1120,7 @@ namespace rsx
 				vm::g_stat_addr = process->memory_4GB_model->stat_addr;
 				vm::g_vm_image = process->memory_4GB_model;
 				id_manager::g_process = proc;
-				ctrl = vm::_ptr<RsxDmaControl>(lv2_context->dma_address);
+				ctrl = dma;
 				rsx::method_registers = lv2_context->method_regs.get();
 				s_ctx.register_state = lv2_context->method_regs.get();
 			}
@@ -1559,7 +1566,7 @@ void thread::request_vsh_fifo_probe(u32 process)
 					sync_point_request.release(true);
 				}
 
-				decide_rsx_context_queue(0, 0);
+				decide_rsx_context_queue();
 
 				if (const u64 get_put = !lv2_context ? u64{umax} : lv2_context->new_get_put.exchange(u64{umax});
 					get_put != umax)
@@ -3552,7 +3559,7 @@ void thread::request_vsh_fifo_probe(u32 process)
 
 		if (!lv2_context)
 		{
-			decide_rsx_context_queue(0, 0);
+			decide_rsx_context_queue();
 		}
 	}
 

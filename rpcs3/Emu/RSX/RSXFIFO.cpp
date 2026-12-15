@@ -672,6 +672,17 @@ namespace rsx
 					std::this_thread::yield();
 				}
 
+				if (Emu.IsVshControlled() && !in_begin_end && !fifo_ctrl->get_remaining_args_count() &&
+					!async_flip_requested && !m_eng_interrupt_mask)
+				{
+					const u64 now = get_system_time();
+					if (now >= m_next_idle_fifo_check)
+					{
+						m_next_idle_fifo_check = now + 1000;
+						decide_rsx_context_queue(true);
+					}
+				}
+
 				return;
 			}
 			case FIFO::FIFO_BUSY:
