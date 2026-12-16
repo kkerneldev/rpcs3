@@ -2800,6 +2800,27 @@ void ppu_thread::exec_task()
 
 		if (proc_id == lv2_process::id_base)
 		{
+			// At the native pad caller's common exit, r29 is the output buffer
+			// and r27 is the status returned to its caller.
+			if (cia == 0x61cdfc && gpr[27] == 0)
+			{
+				be_t<u16> report[17]{};
+				if (vm::try_access(static_cast<u32>(gpr[29]), report, sizeof(report), false))
+				{
+					const u32 length = (static_cast<u32>(report[0]) << 16) | static_cast<u32>(report[1]);
+					if (length >= 15)
+					{
+						const u32 digital2 = report[5];
+						static thread_local u32 last_digital2 = ~u32{0};
+						if (last_digital2 != digital2)
+						{
+							last_digital2 = digital2;
+							ppu_log.warning("HID caller output len=%u digital2=0x%x cross_pressure=%u circle_pressure=%u extra=%u return_to=0x%llx", length, digital2,
+								static_cast<u32>(report[16]), static_cast<u32>(report[15]), static_cast<u32>(gpr[21]), gpr[0]);
+						}
+					}
+				}
+			}
 			// Firmware-specific read-only probes: native HID return and post-processing.
 			if (cia == 0x61e988 || cia == 0x61e9ec)
 			{
