@@ -192,7 +192,14 @@ error_code sys_hid_manager_check_focus()
 	}
 
 	const bool is_master = focus.master_pid == static_cast<u32>(process_getpid());
-	sys_hid.trace("HID focus pid=0x%x master=0x%x grabbed=%u result=%u", static_cast<u32>(process_getpid()), focus.master_pid, focus.grabbed, is_master == focus.grabbed);
+	// Observe transitions without flooding the native UI polling loop.
+	static thread_local u64 last_focus = ~u64{0};
+	const u64 focus_state = (static_cast<u64>(focus.master_pid) << 2) | (focus.grabbed ? 2 : 0) | (is_master ? 1 : 0);
+	if (last_focus != focus_state)
+	{
+		last_focus = focus_state;
+		sys_hid.warning("HID focus pid=0x%x master=0x%x grabbed=%u result=%u", static_cast<u32>(process_getpid()), focus.master_pid, focus.grabbed, is_master == focus.grabbed);
+	}
 	return not_an_error(is_master == focus.grabbed);
 }
 
@@ -372,9 +379,12 @@ error_code sys_hid_manager_read(u32 handle, u32 pkg_id, vm::ptr<void> buf, u64 b
 		}
 
 		const u32 copy_size = static_cast<u32>(std::min(static_cast<u64>(tmpData.len) * sizeof(u16), buf_size));
-		if (tmpData.button[CELL_PAD_BTN_OFFSET_DIGITAL2])
+		static thread_local u32 last_buttons = ~u32{0};
+		const u32 buttons = (static_cast<u32>(tmpData.button[CELL_PAD_BTN_OFFSET_DIGITAL1]) << 16) | tmpData.button[CELL_PAD_BTN_OFFSET_DIGITAL2];
+		if (last_buttons != buttons)
 		{
-			sys_hid.trace("HID snapshot pid=0x%x port=%u digital1=0x%x digital2=0x%x bytes=%u", static_cast<u32>(process_getpid()), port_no,
+			last_buttons = buttons;
+			sys_hid.warning("HID snapshot pid=0x%x port=%u digital1=0x%x digital2=0x%x bytes=%u", static_cast<u32>(process_getpid()), port_no,
 				tmpData.button[CELL_PAD_BTN_OFFSET_DIGITAL1], tmpData.button[CELL_PAD_BTN_OFFSET_DIGITAL2], copy_size);
 		}
 		if (tmpData.button[CELL_PAD_BTN_OFFSET_DIGITAL1] & CELL_PAD_CTRL_PS)
