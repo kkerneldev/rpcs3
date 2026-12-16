@@ -673,7 +673,10 @@ void cell_audio_thread::reset_ports(s32 offset)
 
 void cell_audio_thread::advance(u64 timestamp)
 {
-	ringbuffer->process_resampled_data();
+	if (ringbuffer)
+	{
+		ringbuffer->process_resampled_data();
+	}
 
 	std::unique_lock lock(mutex);
 
@@ -700,7 +703,7 @@ void cell_audio_thread::advance(u64 timestamp)
 		indices[port.server_index * 2] = port.cur_pos;
 	}
 
-	if (cfg.buffering_enabled)
+	if (ringbuffer && cfg.buffering_enabled)
 	{
 		// Calculate rolling average of enqueued playtime
 		m_average_playtime = cfg.period_average_alpha * ringbuffer->get_enqueued_playtime() + (1.0f - cfg.period_average_alpha) * m_average_playtime;
@@ -830,7 +833,7 @@ void cell_audio_thread::update_config(bool backend_changed)
 void cell_audio_thread::reset_counters()
 {
 	m_counter = 0;
-	m_start_time = ringbuffer->get_timestamp();
+	m_start_time = get_system_time();
 	m_last_period_end = m_start_time;
 	m_dynamic_period = 0;
 	m_audio_should_restart = true;
@@ -842,8 +845,33 @@ cell_audio_thread::cell_audio_thread()
 
 void cell_audio_thread::operator()()
 {
-	// Initialize loop variables (regardless of provider in order to initialize timestamps)
 	reset_counters();
+
+	if (cfg.raw.provider == audio_provider::rsxaudio)
+	{
+		// VSH uses RSX audio output, but its child applications can still use cellAudio ports.
+		// Keep their guest buffers and notifications moving without opening another output device.
+		while (thread_ctrl::state() != thread_state::aborting)
+		{
+			if (!init || Emu.IsPausedOrReady())
+			{
+				m_last_period_end = get_system_time();
+				thread_ctrl::wait_for(cfg.audio_block_period);
+				continue;
+			}
+
+			const u64 timestamp = get_system_time();
+			const s64 time_left = static_cast<s64>(m_last_period_end + cfg.audio_block_period - timestamp);
+			if (time_left > 0)
+			{
+				thread_ctrl::wait_for(time_left);
+				continue;
+			}
+
+			advance(timestamp);
+		}
+		return;
+	}
 
 	if (cfg.raw.provider != audio_provider::cell_audio)
 	{

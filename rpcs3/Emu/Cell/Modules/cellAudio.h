@@ -251,7 +251,7 @@ struct cell_audio_config
 	u32 backend_ch_cnt = 8;
 	u32 audio_channels = 2;
 	u32 audio_sampling_rate = DEFAULT_AUDIO_SAMPLING_RATE;
-	u32 audio_block_period = 0;
+	u32 audio_block_period = AUDIO_BUFFER_SAMPLES * 1'000'000 / 48'000;
 	u32 audio_sample_size = 0;
 	f64 audio_min_buffer_duration = 0.0;
 
