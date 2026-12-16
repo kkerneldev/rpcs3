@@ -782,7 +782,7 @@ error_code sys_rsx_context_attribute(u32 context_id, u32 package_id, u64 a3, u64
 			}
 		}
 
-		if (!render->request_emu_flip(flip_idx))
+		if (!render->request_emu_flip(flip_idx, rsx_context.get()))
 		{
 			if (auto cpu = get_current_cpu_thread())
 				if (1)

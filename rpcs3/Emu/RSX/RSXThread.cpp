@@ -1065,13 +1065,12 @@ namespace rsx
 		}
 	}
 
-	void thread::decide_rsx_context_queue(bool idle)
+	void thread::decide_rsx_context_queue(bool idle, u32 preferred_context)
 	{
 		// VSH can request the system plane while a child is still preparing its first
 		// frame. Give VSH its turn, then let any other runnable FIFO drain.
 		const u32 preferred_process = idle ? 0u : +m_vsh_fifo_probe_process;
-		u32 preferred_context = 0;
-		if (preferred_process)
+		if (!preferred_context && preferred_process)
 		{
 			idm::select<lv2_rsx_context>([&](u32 id, u32 proc, lv2_rsx_context& context)
 			{
@@ -1083,6 +1082,7 @@ namespace rsx
 		}
 
 		bool changed = false;
+		const auto previous_context = lv2_context;
 
 		if (lv2_context && fifo_ctrl)
 		{
@@ -1128,6 +1128,12 @@ namespace rsx
 
 		if (changed && lv2_context)
 		{
+			if (previous_context)
+			{
+				previous_context->queued_flip = std::move(m_queued_flip);
+			}
+			m_queued_flip = std::exchange(lv2_context->queued_flip, {});
+
 			fifo_ctrl = std::make_unique<::rsx::FIFO::FIFO_control>(this);
 			fifo_ctrl->set_get(ctrl->get);
 			fifo_ret_addr = lv2_context->fifo_return_address;
@@ -1539,6 +1545,39 @@ void thread::request_vsh_fifo_probe(u32 process)
 			handle_emu_flip(async_flip_buffer);
 		}
 
+		if (!isHLE && Emu.IsVshControlled() && lv2_context && !m_queued_flip.in_progress &&
+			!(async_flip_requested & flip_request::emu_requested))
+		{
+			if ((m_eng_interrupt_mask & rsx::display_interrupt) && lv2_context->pending_flip_buffer == u32{umax} &&
+				state != FIFO::state::lock_wait &&
+				!in_begin_end && fifo_ctrl && !fifo_ctrl->get_remaining_args_count())
+			{
+				m_eng_interrupt_mask.clear(rsx::display_interrupt);
+				// A PPU flip request can arrive after RSX switched to another process.
+				// Select its owner before reading display buffers or notifying the guest.
+				u32 flip_context = 0;
+				idm::select<lv2_rsx_context>([&](u32 id, u32, lv2_rsx_context& context)
+				{
+					if (!flip_context && context.inited && context.pending_flip_buffer != u32{umax})
+					{
+						flip_context = id;
+					}
+				});
+				if (flip_context)
+				{
+					decide_rsx_context_queue(false, flip_context);
+				}
+			}
+
+			if (const u32 buffer = lv2_context->pending_flip_buffer.exchange(umax); buffer != umax)
+			{
+				// Check for requests from other contexts after servicing this one.
+				m_eng_interrupt_mask |= rsx::display_interrupt;
+				rsx_log.trace("Servicing PPU flip: context=0x%x, buffer=%u", lv2_context_id, buffer);
+				handle_emu_flip(buffer);
+			}
+		}
+
 		if (state != FIFO::state::lock_wait)
 		{
 			if (!in_begin_end && atomic_storage<u32>::load(m_invalidated_memory_range.end) != 0)
@@ -1551,7 +1590,8 @@ void thread::request_vsh_fifo_probe(u32 process)
 				}
 			}
 
-			if (m_eng_interrupt_mask & rsx::dma_control_interrupt && !is_stopped())
+			if (m_eng_interrupt_mask & rsx::dma_control_interrupt && !is_stopped() &&
+				(!Emu.IsVshControlled() || !(async_flip_requested & flip_request::emu_requested)))
 			{
 				m_eng_interrupt_mask.clear(rsx::dma_control_interrupt);
 
@@ -2880,7 +2920,10 @@ void thread::request_vsh_fifo_probe(u32 process)
 
 	void thread::flip(const display_flip_info_t& info)
 	{
-		m_eng_interrupt_mask.clear(rsx::display_interrupt);
+		if (!Emu.IsVshControlled())
+		{
+			m_eng_interrupt_mask.clear(rsx::display_interrupt);
+		}
 
 		if (async_flip_requested & flip_request::any)
 		{
@@ -3742,14 +3785,25 @@ void thread::request_vsh_fifo_probe(u32 process)
 		return result;
 	}
 
-	bool thread::request_emu_flip(u32 buffer)
+	bool thread::request_emu_flip(u32 buffer, lv2_rsx_context* context)
 	{
 		if (is_current_thread()) // requested through command buffer
 		{
 			// NOTE: The flip will clear any queued flip requests
 			handle_emu_flip(buffer);
 		}
-		else // requested 'manually' through ppu syscall
+		else if (context && Emu.IsVshControlled())
+		{
+			// Keep one outstanding PPU flip per context, including when its FIFO is idle.
+			if (!context->pending_flip_buffer.compare_and_swap_test(umax, buffer))
+			{
+				return true;
+			}
+
+			m_eng_interrupt_mask |= rsx::display_interrupt;
+			return !(state & cpu_flag::exit) || !context->pending_flip_buffer.compare_and_swap_test(buffer, umax);
+		}
+		else // requested manually with a single RSX context
 		{
 			if (async_flip_requested & flip_request::emu_requested)
 			{

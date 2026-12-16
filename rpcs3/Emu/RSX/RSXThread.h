@@ -137,7 +137,7 @@ namespace rsx
 		u32 restore_fifo_cmd = 0;
 		u32 restore_fifo_count = 0;
 
-		void decide_rsx_context_queue(bool idle = false);
+		void decide_rsx_context_queue(bool idle = false, u32 preferred_context = 0);
 		std::map<u32, u32> rsx_context_queue;
 		atomic_t<u32> m_vsh_fifo_probe_process = 0;
 		u64 m_next_idle_fifo_check = 0;
@@ -468,7 +468,7 @@ namespace rsx
 		void request_vsh_fifo_probe(u32 process);
 
 		// Emu App/Game flip, only immediately flips when called from rsxthread
-		bool request_emu_flip(u32 buffer);
+		bool request_emu_flip(u32 buffer, lv2_rsx_context* context = nullptr);
 
 		void pause();
 		void unpause();
