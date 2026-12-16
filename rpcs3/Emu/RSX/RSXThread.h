@@ -141,6 +141,7 @@ namespace rsx
 		std::map<u32, u32> rsx_context_queue;
 		atomic_t<u32> m_vsh_fifo_probe_process = 0;
 		u64 m_next_idle_fifo_check = 0;
+		u64 m_next_vsh_fifo_wait_check = 0;
 
 		// Occlusion query
 		bool zcull_surface_active = false;
@@ -401,6 +402,7 @@ namespace rsx
 		{
 			return !!(m_eng_interrupt_mask & rsx::dma_control_interrupt);
 		}
+		bool request_vsh_fifo_during_semaphore_wait(u64 now);
 
 	protected:
 

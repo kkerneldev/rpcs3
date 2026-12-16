@@ -1161,6 +1161,33 @@ void thread::request_vsh_fifo_probe(u32 process)
 		m_eng_interrupt_mask |= rsx::dma_control_interrupt;
 	}
 
+	bool thread::request_vsh_fifo_during_semaphore_wait(u64 now)
+	{
+		const u32 vsh_process = m_vsh_fifo_probe_process;
+		if (!vsh_process || vsh_process == id_manager::g_process || !Emu.IsVshControlled() ||
+			in_begin_end || (async_flip_requested & flip_request::emu_requested) || now < m_next_vsh_fifo_wait_check)
+		{
+			return false;
+		}
+		m_next_vsh_fifo_wait_check = now + 1000;
+
+		bool runnable = false;
+		idm::select<lv2_rsx_context>([&](u32, u32 proc, lv2_rsx_context& context)
+		{
+			if (proc == vsh_process && context.inited)
+			{
+				const auto process = ensure(idm::get_unlocked<lv2_obj, lv2_process>(proc));
+				const auto* const dma = reinterpret_cast<const RsxDmaControl*>(process->memory_4GB_model->base_addr + context.dma_address);
+				runnable |= (dma->put & ~3u) != dma->get;
+			}
+		});
+		if (runnable)
+		{
+			m_eng_interrupt_mask |= rsx::dma_control_interrupt;
+		}
+		return runnable;
+	}
+
 	void thread::post_vblank_event(u64 post_event_time)
 	{
 		vblank_count++;

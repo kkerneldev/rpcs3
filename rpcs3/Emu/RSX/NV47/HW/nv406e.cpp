@@ -68,6 +68,16 @@ namespace rsx
 					return;
 				}
 
+				// A single-method packet can be replayed after VSH drains its FIFO.
+				// Keep the acquire pending; switching contexts does not satisfy it.
+				if (((RSX(ctx)->fifo_ctrl->last_cmd() >> 18) & 0x7ff) == 1 &&
+					RSX(ctx)->request_vsh_fifo_during_semaphore_wait(get_system_time()))
+				{
+					rsx_log.trace("Yielding to VSH FIFO during semaphore acquire: address=0x%x", addr);
+					RSX(ctx)->fifo_ctrl->set_get(RSX(ctx)->fifo_ctrl->get_pos() - 8);
+					return;
+				}
+
 				if (const auto tdr = static_cast<u64>(g_cfg.video.driver_recovery_timeout))
 				{
 					const u64 current = get_system_time();
