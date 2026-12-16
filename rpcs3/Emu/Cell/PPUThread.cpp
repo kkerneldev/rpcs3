@@ -2800,6 +2800,23 @@ void ppu_thread::exec_task()
 
 		if (proc_id == lv2_process::id_base)
 		{
+			// Firmware-specific read-only probes: native HID return and post-processing.
+			if (cia == 0x61e988 || cia == 0x61e9ec)
+			{
+				be_t<u16> report[6]{};
+				if (vm::try_access(static_cast<u32>(gpr[30]), report, sizeof(report), false))
+				{
+					static thread_local u32 last_report[2] = {~u32{0}, ~u32{0}};
+					const u32 index = cia == 0x61e988 ? 0 : 1;
+					const u32 buttons = (static_cast<u32>(report[4]) << 16) | static_cast<u32>(report[5]);
+					if (last_report[index] != buttons)
+					{
+						last_report[index] = buttons;
+						ppu_log.warning("HID guest cia=0x%x ret=0x%llx buffer=0x%x len=%u header=0x%x digital1=0x%x digital2=0x%x caller=0x%llx", cia, gpr[3], static_cast<u32>(gpr[30]),
+							(static_cast<u32>(report[0]) << 16) | static_cast<u32>(report[1]), static_cast<u32>(report[3]), static_cast<u32>(report[4]), static_cast<u32>(report[5]), lr);
+					}
+				}
+			}
 			if (cia == 0xd9b24 || cia == 0xd9b70 || cia == 0xd9b84 || cia == 0xd9c54 || cia == 0xd9c74 || cia == 0xd9c7c || cia == 0xd9d2c ||
 				cia == 0xd91f4 || cia == 0xd948c || cia == 0xd90d8 || cia == 0xd90e8 || cia == 0xd95c0 || cia == 0x424934 ||
 				cia == 0x42fe24 || cia == 0x43356c || cia == 0x433980 || cia == 0x433994 ||
