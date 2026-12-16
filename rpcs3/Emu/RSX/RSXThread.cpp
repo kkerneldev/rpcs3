@@ -1188,6 +1188,29 @@ void thread::request_vsh_fifo_probe(u32 process)
 		return runnable;
 	}
 
+	void thread::service_flip_during_semaphore_wait()
+	{
+		// The guest may be waiting for flip completion before releasing this label.
+		// Keep the FIFO packet and its context intact while servicing its display request.
+		if ((m_eng_interrupt_mask & rsx::display_interrupt) && !isHLE && Emu.IsVshControlled() &&
+			lv2_context && !in_begin_end && !m_queued_flip.in_progress &&
+			!(async_flip_requested & flip_request::emu_requested))
+		{
+			service_current_context_flip();
+		}
+	}
+
+	void thread::service_current_context_flip()
+	{
+		if (const u32 buffer = lv2_context->pending_flip_buffer.exchange(umax); buffer != umax)
+		{
+			// Check for requests from other contexts after servicing this one.
+			m_eng_interrupt_mask |= rsx::display_interrupt;
+			rsx_log.trace("Servicing PPU flip: context=0x%x, buffer=%u", lv2_context_id, buffer);
+			handle_emu_flip(buffer);
+		}
+	}
+
 	void thread::post_vblank_event(u64 post_event_time)
 	{
 		vblank_count++;
@@ -1601,13 +1624,7 @@ void thread::request_vsh_fifo_probe(u32 process)
 				}
 			}
 
-			if (const u32 buffer = lv2_context->pending_flip_buffer.exchange(umax); buffer != umax)
-			{
-				// Check for requests from other contexts after servicing this one.
-				m_eng_interrupt_mask |= rsx::display_interrupt;
-				rsx_log.trace("Servicing PPU flip: context=0x%x, buffer=%u", lv2_context_id, buffer);
-				handle_emu_flip(buffer);
-			}
+			service_current_context_flip();
 
 			if (resume_context && !(async_flip_requested & flip_request::emu_requested))
 			{

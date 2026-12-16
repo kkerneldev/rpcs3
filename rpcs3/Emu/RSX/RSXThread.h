@@ -403,6 +403,7 @@ namespace rsx
 			return !!(m_eng_interrupt_mask & rsx::dma_control_interrupt);
 		}
 		bool request_vsh_fifo_during_semaphore_wait(u64 now);
+		void service_flip_during_semaphore_wait();
 
 	protected:
 
@@ -419,6 +420,7 @@ namespace rsx
 		shared_mutex m_mtx_task;
 
 		void handle_emu_flip(u32 buffer);
+		void service_current_context_flip();
 		void handle_invalidated_memory_range();
 
 	public:

@@ -107,6 +107,7 @@ namespace rsx
 					continue;
 				}
 
+				RSX(ctx)->service_flip_during_semaphore_wait();
 				RSX(ctx)->on_semaphore_acquire_wait();
 
 				// Wait until the value changes or until 100us pass.
