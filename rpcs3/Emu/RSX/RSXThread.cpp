@@ -1548,6 +1548,7 @@ void thread::request_vsh_fifo_probe(u32 process)
 		if (!isHLE && Emu.IsVshControlled() && lv2_context && !m_queued_flip.in_progress &&
 			!(async_flip_requested & flip_request::emu_requested))
 		{
+			u32 resume_context = 0;
 			if ((m_eng_interrupt_mask & rsx::display_interrupt) && lv2_context->pending_flip_buffer == u32{umax} &&
 				state != FIFO::state::lock_wait &&
 				!in_begin_end && fifo_ctrl && !fifo_ctrl->get_remaining_args_count())
@@ -1565,6 +1566,10 @@ void thread::request_vsh_fifo_probe(u32 process)
 				});
 				if (flip_context)
 				{
+					if (m_vsh_fifo_probe_process == id_manager::g_process && (ctrl->put & ~3u) != ctrl->get)
+					{
+						resume_context = lv2_context_id;
+					}
 					decide_rsx_context_queue(false, flip_context);
 				}
 			}
@@ -1575,6 +1580,13 @@ void thread::request_vsh_fifo_probe(u32 process)
 				m_eng_interrupt_mask |= rsx::display_interrupt;
 				rsx_log.trace("Servicing PPU flip: context=0x%x, buffer=%u", lv2_context_id, buffer);
 				handle_emu_flip(buffer);
+			}
+
+			if (resume_context && !(async_flip_requested & flip_request::emu_requested))
+			{
+				// Servicing a child's display interrupt must not strand the VSH FIFO
+				// behind the child's subsequent semaphore acquire.
+				decide_rsx_context_queue(false, resume_context);
 			}
 		}
 
